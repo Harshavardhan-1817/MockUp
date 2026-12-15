@@ -7,9 +7,13 @@ from app.rag import get_similar_benchmarks
 
 load_dotenv()
 
+# Groq retired llama-3.3-70b-versatile for free/developer accounts on 16 Aug 2026.
+# openai/gpt-oss-120b is Groq's recommended replacement. Override with GROQ_EVAL_MODEL.
 llm = ChatGroq(
     api_key=os.getenv("GROQ_API_KEY"),
-    model_name="llama-3.3-70b-versatile"
+    model_name=os.getenv("GROQ_EVAL_MODEL", "openai/gpt-oss-120b"),
+    reasoning_effort=os.getenv("GROQ_REASONING_EFFORT", "low"),
+    model_kwargs={"include_reasoning": False},
 )
 
 def evaluate_answer(

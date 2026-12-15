@@ -42,14 +42,6 @@ import numpy as np
 from app.database import supabase
 
 def embed_text(text: str) -> list:
-    try:
-        from groq import Groq
-        # Use a simple hash-based embedding for deployment
-        # This is a fallback — replace with OpenAI embeddings for production
-        client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-    except:
-        pass
-    
     # Lightweight TF-IDF style embedding using numpy
     words = text.lower().split()
     vocab_size = 384
