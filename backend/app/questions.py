@@ -6,9 +6,13 @@ import json
 
 load_dotenv()
 
+# Groq retired llama-3.1-8b-instant for free/developer accounts on 16 Aug 2026.
+# openai/gpt-oss-20b is Groq's recommended replacement. Override with GROQ_QUESTION_MODEL.
 llm = ChatGroq(
     api_key=os.getenv("GROQ_API_KEY"),
-    model_name="llama-3.1-8b-instant"
+    model_name=os.getenv("GROQ_QUESTION_MODEL", "openai/gpt-oss-20b"),
+    reasoning_effort=os.getenv("GROQ_REASONING_EFFORT", "low"),
+    model_kwargs={"include_reasoning": False},
 )
 
 def extract_role_name(jd: str) -> str:

@@ -126,6 +126,14 @@ SUPABASE_KEY=
 
 GROQ_API_KEY=
 
+Optional (defaults shown):
+
+GROQ_QUESTION_MODEL=openai/gpt-oss-20b
+
+GROQ_EVAL_MODEL=openai/gpt-oss-120b
+
+GROQ_REASONING_EFFORT=low
+
 Current Status
 
 Working features:
