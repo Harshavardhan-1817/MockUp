@@ -10,20 +10,21 @@ free-form prompt:
    question per slot, each tied to a different skill from the JD.
 """
 
-import json
 import os
-import re
 
 from dotenv import load_dotenv
 from langchain_groq import ChatGroq
 
+from app.llm_json import invoke_json
+
 load_dotenv()
 
-# Groq retired llama-3.1-8b-instant for free/developer accounts on 16 Aug 2026.
-# openai/gpt-oss-20b is Groq's recommended replacement. Override with GROQ_QUESTION_MODEL.
+# Planning a whole interview as one JSON object is too much for the 20b model
+# (it produced broken JSON in testing, which fell back to generic questions),
+# so questions use gpt-oss-120b by default. Override with GROQ_QUESTION_MODEL.
 llm = ChatGroq(
     api_key=os.getenv("GROQ_API_KEY"),
-    model_name=os.getenv("GROQ_QUESTION_MODEL", "openai/gpt-oss-20b"),
+    model_name=os.getenv("GROQ_QUESTION_MODEL", "openai/gpt-oss-120b"),
     reasoning_effort=os.getenv("GROQ_REASONING_EFFORT", "low"),
     temperature=0.6,
     model_kwargs={"include_reasoning": False},
@@ -78,14 +79,6 @@ def plan_slots(interview_type: str, count: int) -> list:
     return slots
 
 
-def _parse_json(text: str):
-    text = text.strip().replace("```json", "").replace("```", "").strip()
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if match:
-        text = match.group()
-    return json.loads(text)
-
-
 def _build_prompt(jd: str, interview_type: str, difficulty: str, slots: list) -> str:
     slot_lines = "\n".join(
         f"{i + 1}. type={s}: {SLOT_GUIDANCE[s]}" for i, s in enumerate(slots)
@@ -127,29 +120,49 @@ Return ONLY valid JSON, no markdown:
 }}"""
 
 
-def _fallback(slots: list, interview_type: str) -> dict:
-    generic = {
-        "intro": "Tell me about yourself and why this role interests you.",
-        "technical": "Walk me through a technical project you built. What problem did it solve and what would you improve?",
-        "behavioral": "Tell me about a time you had to learn something new quickly. How did you approach it?",
-        "closing": "Do you have any questions for us about the role or the team?",
-    }
+GENERIC = {
+    "intro": ["Tell me about yourself and why this role interests you."],
+    "technical": [
+        "Walk me through a technical project you built. What problem did it solve and what would you improve?",
+        "Tell me about a bug or technical problem that was hard to solve. How did you find the cause?",
+        "Pick a tool or technology you know well. Explain how it works to me as if I were a new teammate.",
+        "How would you test a feature you built to make sure it works before others use it?",
+        "Tell me about a technical decision you made where there were two good options. Why did you choose yours?",
+    ],
+    "behavioral": [
+        "Tell me about a time you had to learn something new quickly. How did you approach it?",
+        "Describe a time you worked in a team and disagreed with someone. What did you do?",
+        "Tell me about a time something you worked on didn't go to plan. What did you learn?",
+        "Tell me about a time you took ownership of a task nobody else wanted.",
+        "Describe a time you got critical feedback. How did you respond?",
+    ],
+    "closing": ["Do you have any questions for us about the role or the team?"],
+}
+
+
+def _fallback(slots: list, interview_type: str, used: int = 0) -> dict:
+    """Generic questions, never the same one twice."""
+    counters = {}
+    questions = []
+    for s in slots:
+        i = counters.get(s, used if s in ("technical", "behavioral") else 0)
+        counters[s] = i + 1
+        pool = GENERIC[s]
+        questions.append({
+            "type": s,
+            "skill": "General",
+            "jd_reason": "",
+            "question": pool[i % len(pool)],
+            "what_to_look_for": "A specific example with your own actions and a clear result.",
+            "ideal_answer_points": ["Specific example", "Your own actions", "Clear result"],
+        })
     return {
         "role": "Interview Session",
         "must_have_skills": [],
         "nice_to_have_skills": [],
         "responsibilities": [],
-        "questions": [
-            {
-                "type": s,
-                "skill": "General",
-                "jd_reason": "",
-                "question": generic[s],
-                "what_to_look_for": "A specific example with your own actions and a clear result.",
-                "ideal_answer_points": ["Specific example", "Your own actions", "Clear result"],
-            }
-            for s in slots
-        ],
+        "questions": questions,
+        "tailored": False,
     }
 
 
@@ -158,43 +171,39 @@ def generate_interview(jd: str, interview_type: str, difficulty: str, count: int
     slots = plan_slots(interview_type, count)
     prompt = _build_prompt(jd, interview_type, difficulty, slots)
 
-    last_error = None
-    for _ in range(2):
-        try:
-            data = _parse_json(llm.invoke(prompt).content)
-            questions = data.get("questions") or []
-            if not questions:
-                raise ValueError("no questions returned")
-            # Trust our slot plan for the type, keep the order the model gave.
-            cleaned = []
-            for slot, q in zip(slots, questions):
-                if not isinstance(q, dict) or not str(q.get("question", "")).strip():
-                    continue
-                cleaned.append({
-                    "type": slot,
-                    "skill": str(q.get("skill") or "General")[:40],
-                    "jd_reason": str(q.get("jd_reason") or ""),
-                    "question": str(q["question"]).strip(),
-                    "what_to_look_for": str(q.get("what_to_look_for") or ""),
-                    "ideal_answer_points": [str(p) for p in (q.get("ideal_answer_points") or [])][:5],
-                })
-            if not cleaned:
-                raise ValueError("questions were empty")
-            # If the model returned fewer questions than planned, fill the rest.
-            if len(cleaned) < len(slots):
-                filler = _fallback(slots[len(cleaned):], interview_type)["questions"]
-                cleaned.extend(filler)
-            role = str(data.get("role") or "Interview Session").strip().strip('"')[:40]
-            return {
-                "role": role or "Interview Session",
-                "must_have_skills": [str(s) for s in (data.get("must_have_skills") or [])][:8],
-                "nice_to_have_skills": [str(s) for s in (data.get("nice_to_have_skills") or [])][:5],
-                "responsibilities": [str(s) for s in (data.get("responsibilities") or [])][:5],
-                "questions": cleaned,
-            }
-        except Exception as e:  # bad JSON or API error: retry once
-            last_error = e
-            print(f"Question generation attempt failed: {e}")
-
-    print(f"Falling back to generic questions: {last_error}")
+    try:
+        data = invoke_json(llm, prompt, attempts=3, label="Question generation")
+        questions = data.get("questions") or []
+        if not questions:
+            raise ValueError("no questions returned")
+        # Trust our slot plan for the type, keep the order the model gave.
+        cleaned = []
+        for slot, q in zip(slots, questions):
+            if not isinstance(q, dict) or not str(q.get("question", "")).strip():
+                continue
+            cleaned.append({
+                "type": slot,
+                "skill": str(q.get("skill") or "General")[:40],
+                "jd_reason": str(q.get("jd_reason") or ""),
+                "question": str(q["question"]).strip(),
+                "what_to_look_for": str(q.get("what_to_look_for") or ""),
+                "ideal_answer_points": [str(p) for p in (q.get("ideal_answer_points") or [])][:5],
+            })
+        if not cleaned:
+            raise ValueError("questions were empty")
+        # If the model returned fewer questions than planned, fill the rest.
+        if len(cleaned) < len(slots):
+            filler = _fallback(slots[len(cleaned):], interview_type, used=len(cleaned))["questions"]
+            cleaned.extend(filler)
+        role = str(data.get("role") or "Interview Session").strip().strip('"')[:40]
+        return {
+            "role": role or "Interview Session",
+            "must_have_skills": [str(s) for s in (data.get("must_have_skills") or [])][:8],
+            "nice_to_have_skills": [str(s) for s in (data.get("nice_to_have_skills") or [])][:5],
+            "responsibilities": [str(s) for s in (data.get("responsibilities") or [])][:5],
+            "questions": cleaned,
+            "tailored": True,
+        }
+    except Exception as e:
+        print(f"Falling back to generic questions: {type(e).__name__}: {e}")
     return _fallback(slots, interview_type)

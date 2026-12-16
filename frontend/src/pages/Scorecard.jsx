@@ -81,7 +81,7 @@ export default function Scorecard() {
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 14, maxWidth: 560, margin: '24px auto 0' }}>
             <Stat label="Questions answered" val={`${answered.length} / ${results.length}`} />
-            <Stat label="Speaking pace" val={avgWpm ? `${avgWpm} wpm` : '—'} hint={avgWpm ? (avgWpm < 100 ? 'a bit slow' : avgWpm > 175 ? 'a bit fast' : 'good pace') : 'typed or no audio'} />
+            <Stat label="Average speaking pace" val={avgWpm ? `${avgWpm} wpm` : '—'} hint={avgWpm ? (avgWpm < 90 ? 'a bit slow' : avgWpm > 175 ? 'a bit fast' : 'good pace') : 'typed or no audio'} />
             <Stat label="Filler words" val={answered.length ? totalFillers : '—'} hint="um, uh, you know..." />
           </div>
         </motion.div>

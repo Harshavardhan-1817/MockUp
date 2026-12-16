@@ -15,23 +15,32 @@ export default function InterviewSetup({ user }) {
   const [count, setCount] = useState(5)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [generic, setGeneric] = useState(null)
 
   const handleStart = async () => {
     if (!jd.trim()) { setError('Please paste a job description'); return }
     setLoading(true)
     setError('')
     try {
+      setGeneric(null)
       const res = await axios.post(`${API_BASE}/questions/generate`, {
         job_description: jd, interview_type: type, difficulty, count
       })
-      navigate('/interview', {
-        state: { questions: res.data.questions, role_name: res.data.role_name || 'Interview Session', jd_profile: res.data.jd_profile || null, jd, type, difficulty, user_id: user.id }
-      })
+      if (res.data.tailored === false) {
+        // Don't silently start with generic questions: let the student choose.
+        setGeneric(res.data)
+      } else {
+        launch(res.data)
+      }
     } catch(e) {
       setError('Failed to generate questions. Make sure your backend is running.')
     }
     setLoading(false)
   }
+
+  const launch = (data) => navigate('/interview', {
+    state: { questions: data.questions, role_name: data.role_name || 'Interview Session', jd_profile: data.jd_profile || null, jd, type, difficulty, user_id: user.id }
+  })
 
   return (
     <div style={{ minHeight: '100vh', background: '#FFFBF5', fontFamily: 'Inter,sans-serif', color: '#1C1917' }}>
@@ -100,6 +109,16 @@ export default function InterviewSetup({ user }) {
               <span>3 — quick session</span><span>10 — full interview</span>
             </div>
           </div>
+
+          {generic && (
+            <div style={{ background: '#FEF3C7', border: '1px solid #FCD34D', borderRadius: 8, padding: '12px 14px', fontSize: 13, color: '#92400E', marginBottom: 20 }}>
+              <div style={{ marginBottom: 10 }}>We couldn't build questions from this job description right now (the AI service didn't respond properly). You can try again, or practise with general questions instead.</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button onClick={handleStart} style={{ padding: '8px 14px', background: '#059669', border: 'none', borderRadius: 8, color: '#fff', fontWeight: 600, cursor: 'pointer' }}>Try again</button>
+                <button onClick={() => launch(generic)} style={{ padding: '8px 14px', background: '#fff', border: '1px solid #D6D3D1', borderRadius: 8, color: '#57534E', cursor: 'pointer' }}>Use general questions</button>
+              </div>
+            </div>
+          )}
 
           {error && <div style={{ background: '#FEE2E2', border: '1px solid #FECACA', borderRadius: 8, padding: '10px 14px', fontSize: 13, color: '#991B1B', marginBottom: 20 }}>{error}</div>}
 

@@ -20,6 +20,8 @@ import re
 from dotenv import load_dotenv
 from langchain_groq import ChatGroq
 
+from app.llm_json import invoke_json
+
 load_dotenv()
 
 # Groq retired llama-3.3-70b-versatile for free/developer accounts on 16 Aug 2026.
@@ -33,6 +35,9 @@ llm = ChatGroq(
 )
 
 MIN_WORDS = 8
+# Credit for missing / partial / present. Partial gets a bit more than half:
+# a student who covers something partly has shown real understanding.
+MARK_CREDIT = (0.0, 0.6, 1.0)
 NO_ANSWER_TEXTS = {"", "no answer provided", "no answer", "skip", "skipped", "pass"}
 
 # ---------------------------------------------------------------------------
@@ -183,8 +188,8 @@ def delivery_stats(answer: str, duration_sec, q_type: str, typed: bool) -> dict:
     wpm = None
     if not typed and duration_sec and duration_sec >= 5 and words:
         wpm = round(words / (duration_sec / 60))
-        if wpm < 100:
-            tips.append(f"You spoke at about {wpm} words per minute, which is on the slow side. Aim for 120-160.")
+        if wpm < 90:
+            tips.append(f"The mic picked up about {wpm} words per minute, which is on the slow side (aim for 120-160). If the mic missed some of your words, this may be lower than your real pace.")
         elif wpm > 175:
             tips.append(f"You spoke at about {wpm} words per minute. Slow down a little (120-160) so key points land.")
         lo, hi = TYPE_TIMING.get(q_type, (45, 150))
@@ -218,29 +223,47 @@ def _rubric_text(rubric) -> str:
     return "\n".join(lines)
 
 
-def _parse_json(text: str):
-    text = text.strip().replace("```json", "").replace("```", "").strip()
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if match:
-        text = match.group()
-    return json.loads(text)
-
-
 def _invoke_json(prompt: str):
-    last = None
-    for _ in range(2):
-        try:
-            return _parse_json(llm.invoke(prompt).content)
-        except Exception as e:
-            last = e
-            print(f"Evaluation LLM attempt failed: {e}")
-    raise last
+    return invoke_json(llm, prompt, attempts=2, label="Evaluation")
 
 
 def score_from_marks(rubric, marks: dict) -> float:
     total_weight = sum(r[2] for r in rubric)
-    earned = sum(r[2] * marks.get(r[0], 0) / 2 for r in rubric)
+    earned = sum(r[2] * MARK_CREDIT[marks.get(r[0], 0)] for r in rubric)
     return round(earned / total_weight * 10, 1)
+
+
+NUMBER = re.compile(r"(?<![\w\[])\d[\d,.]*\s?%?")
+CAMEL = re.compile(r"\b[A-Z][a-z]+[A-Z]\w*\b")
+
+
+def remove_invented_facts(improved: str, answer: str) -> str:
+    """Replace numbers and made-up product names that the student never said
+    with [brackets] for the student to fill in. Text already in brackets is kept."""
+    if not improved:
+        return improved
+    improved = improved.replace("**", "").replace("__", "")
+    said = _normalize(answer)
+    said_numbers = set(re.findall(r"\d+(?:\.\d+)?", said))
+
+    parts = re.split(r"(\[[^\]]*\])", improved)  # keep bracketed parts as they are
+    for i, part in enumerate(parts):
+        if part.startswith("["):
+            continue
+
+        def fix_number(m):
+            digits = re.findall(r"\d+(?:\.\d+)?", m.group(0).replace(",", ""))
+            if digits and all(d in said_numbers for d in digits):
+                return m.group(0)
+            return "[your number]" + (" " if m.group(0).endswith(" ") else "")
+
+        def fix_name(m):
+            return m.group(0) if m.group(0).lower() in said else "[your project name]"
+
+        part = NUMBER.sub(fix_number, part)
+        part = CAMEL.sub(fix_name, part)
+        parts[i] = part
+    return "".join(parts)
 
 
 def not_answered_result(q_type: str, skill: str, delivery: dict) -> dict:
@@ -298,8 +321,17 @@ QUESTION ({q_type}, tests: {skill or 'general'}):
 What a strong answer shows: {what_to_look_for or 'n/a'}
 Points a strong answer might include: {ideal_points or []}
 
-CANDIDATE'S ANSWER (speech-to-text transcript; ignore small transcription errors):
+CANDIDATE'S ANSWER ({'typed by the candidate' if typed else 'browser speech-to-text transcript'}):
 \"\"\"{answer}\"\"\"
+{'' if typed else '''IMPORTANT: this transcript comes from browser speech recognition. It often drops words, joins sentences and
+mishears terms (e.g. "confidence core" = "confidence score"). Judge what the candidate clearly MEANT.
+Never mark "clarity"/"structure" or "correctness" down because of transcription artifacts like missing punctuation,
+run-on sentences or misheard words.'''}
+
+FAIRNESS:
+- This is practice for a {difficulty} candidate. Mark "partial" whenever the idea is present in some form, even if
+  briefly or imperfectly. Reserve "missing" for things that are genuinely absent.
+- If an item is borderline between two marks, choose the higher one.
 
 RUBRIC. Mark each item 0 (missing), 1 (partial) or 2 (present):
 {_rubric_text(rubric)}
@@ -318,8 +350,11 @@ FEEDBACK RULES (this is for a student who wants to improve):
 - "where_you_are": 1-2 sentences, plain and encouraging, on how this answer would land with a real interviewer.
 - "next_step": one concrete thing to do next time they answer a question like this.
 - "improved_answer": rewrite THEIR answer in first person, under 150 words, keeping their example and facts.
-  Do NOT invent facts: where a detail is missing, write a placeholder in square brackets, e.g. [your result, like "cut load time from 4s to 1s"].
-  For technical questions, correct any technical errors.
+  Use ONLY facts the candidate said. Any project name, tool, technology, number, percentage, user count or result
+  they did NOT say must be a placeholder in square brackets, e.g. [your result, like "cut load time from 4s to 1s"].
+  Never make up a project name, tech stack or metric. If the answer has too little content to rewrite, give a short
+  fill-in-the-blanks outline in first person instead (e.g. "I built [project] to solve [problem]. I used [tools]...").
+  Plain text only, no markdown. For technical questions, correct any technical errors.
 
 Return ONLY valid JSON:
 {{
@@ -390,7 +425,7 @@ Return ONLY valid JSON:
         "fixes": fixes,
         "where_you_are": str(data.get("where_you_are") or ""),
         "next_step": str(data.get("next_step") or ""),
-        "improved_answer": str(data.get("improved_answer") or ""),
+        "improved_answer": remove_invented_facts(str(data.get("improved_answer") or ""), answer),
         "delivery": delivery,
     }
 
