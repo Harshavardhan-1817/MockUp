@@ -3,8 +3,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, List
 from app.auth import sign_up, sign_in, sign_out
-from app.questions import generate_questions, extract_role_name
-from app.evaluate import evaluate_answer
+from app.questions import generate_interview
+from app.evaluate import evaluate_answer, summarize_session
 from app.database import supabase
 
 app = FastAPI(title="MockUp API", version="1.0")
@@ -33,25 +33,44 @@ class QuestionRequest(BaseModel):
 
 class EvaluateRequest(BaseModel):
     question: str
-    answer: str
+    answer: str = ""
     job_description: str
     difficulty: str
-    interview_type: str
-    ideal_points: List[str]
-    eye_contact: float = 0.8
-    confidence: float = 0.7
-    filler_words: int = 0
-    answer_duration: int = 60
+    interview_type: str = "behavioral"  # the session type; kept for older clients
+    question_type: Optional[str] = None  # intro | technical | behavioral | closing
+    skill: str = ""
+    what_to_look_for: str = ""
+    ideal_points: List[str] = []
+    answer_duration: Optional[int] = None
+    typed: bool = False
+
+class SummaryRequest(BaseModel):
+    results: list
+    role_name: str = "this role"
+    difficulty: str = "fresher"
 
 class SaveInterviewRequest(BaseModel):
     role_name: str = "Interview Session"
-    user_id: str
     job_description: str
     interview_type: str
     difficulty: str
     questions: list
     results: list
     overall_score: float
+
+def current_user_id(authorization: Optional[str]) -> str:
+    """Return the Supabase user id from the 'Authorization: Bearer <token>' header."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Please log in again.")
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        res = supabase.auth.get_user(token)
+        user = getattr(res, "user", None)
+        if user and user.id:
+            return user.id
+    except Exception as e:
+        print(f"Token check failed: {e}")
+    raise HTTPException(status_code=401, detail="Your session expired. Please log in again.")
 
 @app.get("/")
 def root():
@@ -74,21 +93,37 @@ def signin(req: SignInRequest):
 @app.post("/evaluate")
 def evaluate(req: EvaluateRequest):
     try:
-        result = evaluate_answer(
-            req.question, req.answer, req.job_description,
-            req.difficulty, req.interview_type, req.ideal_points,
-            req.eye_contact, req.confidence, req.filler_words,
-            req.answer_duration
+        q_type = req.question_type or req.interview_type
+        if q_type == "mixed":
+            q_type = "behavioral"
+        return evaluate_answer(
+            question=req.question,
+            answer=req.answer,
+            jd=req.job_description,
+            difficulty=req.difficulty,
+            question_type=q_type,
+            skill=req.skill,
+            what_to_look_for=req.what_to_look_for,
+            ideal_points=req.ideal_points,
+            answer_duration=req.answer_duration,
+            typed=req.typed,
         )
-        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/evaluate/summary")
+def evaluate_summary(req: SummaryRequest):
+    try:
+        return summarize_session(req.results, req.role_name, req.difficulty)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/interview/save")
-def save_interview(req: SaveInterviewRequest):
+def save_interview(req: SaveInterviewRequest, authorization: Optional[str] = Header(None)):
+    user_id = current_user_id(authorization)
     try:
         data = supabase.table("interviews").insert({
-            "user_id": req.user_id,
+            "user_id": user_id,
             "job_description": req.job_description,
             "role_name": req.role_name,
             "interview_type": req.interview_type,
@@ -104,7 +139,10 @@ def save_interview(req: SaveInterviewRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/interview/history/{user_id}")
-def get_history(user_id: str):
+def get_history(user_id: str, authorization: Optional[str] = Header(None)):
+    token_user = current_user_id(authorization)
+    if token_user != user_id:
+        raise HTTPException(status_code=403, detail="You can only view your own interviews.")
     try:
         data = supabase.table("interviews")\
             .select("*")\
@@ -117,14 +155,21 @@ def get_history(user_id: str):
 @app.post("/questions/generate")
 def questions(req: QuestionRequest):
     try:
-        qs = generate_questions(
+        plan = generate_interview(
             req.job_description,
             req.interview_type,
             req.difficulty,
             req.count
         )
-        role_name = extract_role_name(req.job_description)
-        return {"questions": qs, "role_name": role_name}
+        return {
+            "questions": plan["questions"],
+            "role_name": plan["role"],
+            "jd_profile": {
+                "must_have_skills": plan["must_have_skills"],
+                "nice_to_have_skills": plan["nice_to_have_skills"],
+                "responsibilities": plan["responsibilities"],
+            },
+        }
     except Exception as e:
         import traceback
         traceback.print_exc()

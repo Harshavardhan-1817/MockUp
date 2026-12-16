@@ -4,6 +4,7 @@ import { supabase } from '../supabase'
 import { useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import axios from 'axios'
+import { authHeaders } from '../authHeaders'
 
 const ROLE_COLORS = [
   { bg: '#ECFDF5', border: '#6EE7B7', text: '#065F46' },
@@ -52,7 +53,7 @@ export default function Dashboard({ user }) {
 
   const fetchHistory = async () => {
     try {
-      const res = await axios.get(`${API_BASE}/interview/history/${user.id}`)
+      const res = await axios.get(`${API_BASE}/interview/history/${user.id}`, { headers: await authHeaders() })
       const data = res.data.history || []
       setHistory(data)
       if (data.length > 0) {

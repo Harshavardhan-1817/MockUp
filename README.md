@@ -14,7 +14,7 @@ Supports technical, behavioral, and mixed interviews
 AI reads questions aloud
 Users answer using voice
 Converts speech to text in real time
-Evaluates answers using AI + benchmark retrieval
+Evaluates answers against a fixed rubric per question type, with quoted evidence from your answer
 Gives detailed feedback and scoring
 Saves interview history and previous attempts
 Allows users to retake past interviews
@@ -54,13 +54,13 @@ Voice-Based Interview Experience
 
 The app uses speech synthesis and speech recognition to create a more natural interview flow.
 
-RAG-Based Evaluation
+Rubric-Based Evaluation
 
-Answers are evaluated using:
+Each question type (intro, technical, behavioral, closing) has a fixed checklist rubric.
+The AI marks each item missing / partial / present and must quote your own words as evidence; quotes are checked against your transcript.
+The score is computed from the rubric only. Blank answers score 0. Speaking pace and filler words are shown as separate coaching.
+Feedback includes what worked, the two most important fixes, a next step, your answer rewritten, and a session summary.
 
-LLM scoring
-Benchmark similarity search
-Context-aware feedback
 Dashboard & History
 
 Users can:

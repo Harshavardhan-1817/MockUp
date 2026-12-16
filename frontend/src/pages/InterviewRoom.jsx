@@ -1,49 +1,63 @@
 import API_BASE from '../config'
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import axios from 'axios'
+import { authHeaders } from '../authHeaders'
+
+// Seconds allowed per answer, by question type.
+const TIME_LIMITS = { intro: 90, behavioral: 120, technical: 180, closing: 60 }
+const TYPE_LABELS = { intro: 'Introduction', behavioral: 'Behavioral', technical: 'Technical', closing: 'Closing' }
+const THINK_SECONDS = 30
+// Only clear fillers are shown live; the backend does the full count.
+const LIVE_FILLERS = /\b(um+|uh+|uhm+|erm+|you know|i mean)\b/gi
+
+const SR = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null
 
 export default function InterviewRoom({ user }) {
   const { state } = useLocation()
   const navigate = useNavigate()
-  const { questions, jd, type, difficulty, role_name } = state || {}
+  const { questions, jd, type, difficulty, role_name, jd_profile } = state || {}
 
   const [currentQ, setCurrentQ] = useState(0)
+  // speaking -> ready -> (thinking) -> listening -> review -> processing -> next question
   const [phase, setPhase] = useState('speaking')
   const [transcript, setTranscript] = useState('')
   const [liveTranscript, setLiveTranscript] = useState('')
-  const [timeLeft, setTimeLeft] = useState(90)
+  const [draft, setDraft] = useState('')
+  const [typedMode, setTypedMode] = useState(false)
+  const [timeLeft, setTimeLeft] = useState(120)
+  const [thinkLeft, setThinkLeft] = useState(THINK_SECONDS)
   const [results, setResults] = useState([])
   const [fillerCount, setFillerCount] = useState(0)
-  const [eyeContact, setEyeContact] = useState(0.8)
-  const [confidence, setConfidence] = useState(0.75)
   const [aiSpeaking, setAiSpeaking] = useState(false)
+  const [evalError, setEvalError] = useState('')
+  const [finishing, setFinishing] = useState(false)
 
   const videoRef = useRef(null)
   const timerRef = useRef(null)
+  const thinkRef = useRef(null)
   const startTimeRef = useRef(null)
+  const durationRef = useRef(null)
   const resultsRef = useRef([])
   const currentQRef = useRef(0)
   const transcriptRef = useRef('')
-  const fillerRef = useRef(0)
-  const eyeRef = useRef(0.8)
-  const confidenceRef = useRef(0.75)
   const phaseRef = useRef('speaking')
   const recognitionRef = useRef(null)
   const isRecordingRef = useRef(false)
 
+  const question = questions?.[currentQ]
+  const qType = question?.type && TIME_LIMITS[question.type] ? question.type : (type === 'technical' ? 'technical' : 'behavioral')
+  const timeLimit = TIME_LIMITS[qType]
+
+  const goPhase = (p) => { phaseRef.current = p; setPhase(p) }
+
   useEffect(() => { resultsRef.current = results }, [results])
   useEffect(() => { currentQRef.current = currentQ }, [currentQ])
-  useEffect(() => { transcriptRef.current = transcript }, [transcript])
-  useEffect(() => { fillerRef.current = fillerCount }, [fillerCount])
-  useEffect(() => { eyeRef.current = eyeContact }, [eyeContact])
-  useEffect(() => { confidenceRef.current = confidence }, [confidence])
-  useEffect(() => { phaseRef.current = phase }, [phase])
 
-  // Webcam
+  // Webcam (for realism only; nothing is measured from it)
   useEffect(() => {
-    navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+    navigator.mediaDevices?.getUserMedia({ video: true, audio: false })
       .then(stream => { if (videoRef.current) videoRef.current.srcObject = stream })
       .catch(() => {})
     return () => {
@@ -51,26 +65,31 @@ export default function InterviewRoom({ user }) {
         videoRef.current.srcObject.getTracks().forEach(t => t.stop())
       window.speechSynthesis.cancel()
       clearInterval(timerRef.current)
+      clearInterval(thinkRef.current)
+      if (recognitionRef.current) { recognitionRef.current.onend = null; try { recognitionRef.current.stop() } catch (e) {} }
     }
   }, [])
 
-  // Speak when question changes
+  // New question: reset and read it aloud
   useEffect(() => {
-    if (!questions?.[currentQ]) return
-    setPhase('speaking')
-    phaseRef.current = 'speaking'
-    setTranscript('')
-    transcriptRef.current = ''
+    if (!question) return
+    setTranscript(''); transcriptRef.current = ''
     setLiveTranscript('')
+    setDraft('')
+    setTypedMode(false)
     setFillerCount(0)
-    fillerRef.current = 0
-    setTimeLeft(90)
-    speakQuestion(questions[currentQ].question)
+    setEvalError('')
+    setTimeLeft(timeLimit)
+    setThinkLeft(THINK_SECONDS)
+    durationRef.current = null
+    goPhase('speaking')
+    speakQuestion(question.question)
   }, [currentQ])
 
   const speakQuestion = (text) => {
     window.speechSynthesis.cancel()
     setAiSpeaking(true)
+    const done = () => { setAiSpeaking(false); if (phaseRef.current === 'speaking') goPhase('ready') }
 
     const trySpeak = () => {
       const voices = window.speechSynthesis.getVoices()
@@ -80,204 +99,188 @@ export default function InterviewRoom({ user }) {
         voices.find(v => v.name.includes('Natural') && v.lang.startsWith('en')) ||
         voices.find(v => v.lang === 'en-US') ||
         voices[0]
-
       const utt = new SpeechSynthesisUtterance(text)
       if (preferred) utt.voice = preferred
-      utt.rate = 0.85
-      utt.pitch = 1.0
-      utt.volume = 1
-
-      utt.onend = () => {
-        setAiSpeaking(false)
-        setPhase('ready')
-        phaseRef.current = 'ready'
-      }
-      utt.onerror = () => {
-        setAiSpeaking(false)
-        setPhase('ready')
-        phaseRef.current = 'ready'
-      }
+      utt.rate = 0.9
+      utt.onend = done
+      utt.onerror = done
       window.speechSynthesis.speak(utt)
     }
 
-    // Wait for voices to load
     if (window.speechSynthesis.getVoices().length > 0) {
       trySpeak()
     } else {
-      window.speechSynthesis.onvoiceschanged = () => {
-        window.speechSynthesis.onvoiceschanged = null
-        trySpeak()
-      }
-      setTimeout(trySpeak, 500)
+      let spoken = false
+      const once = () => { if (!spoken) { spoken = true; trySpeak() } }
+      window.speechSynthesis.onvoiceschanged = () => { window.speechSynthesis.onvoiceschanged = null; once() }
+      setTimeout(once, 500)
     }
   }
 
-  // Timer
+  const skipReading = () => { window.speechSynthesis.cancel(); setAiSpeaking(false); goPhase('ready') }
+
+  // Answer timer
   useEffect(() => {
-    if (phase !== 'listening') {
-      clearInterval(timerRef.current)
-      return
-    }
+    if (phase !== 'listening') { clearInterval(timerRef.current); return }
     timerRef.current = setInterval(() => {
       setTimeLeft(prev => {
-        if (prev <= 1) {
-          clearInterval(timerRef.current)
-          handleStopRecording()
-          return 0
-        }
+        if (prev <= 1) { clearInterval(timerRef.current); stopRecording(); return 0 }
         return prev - 1
       })
     }, 1000)
     return () => clearInterval(timerRef.current)
   }, [phase])
 
-  const handleStartRecording = () => {
+  // Thinking time
+  useEffect(() => {
+    if (phase !== 'thinking') { clearInterval(thinkRef.current); return }
+    thinkRef.current = setInterval(() => {
+      setThinkLeft(prev => {
+        if (prev <= 1) { clearInterval(thinkRef.current); startRecording(); return 0 }
+        return prev - 1
+      })
+    }, 1000)
+    return () => clearInterval(thinkRef.current)
+  }, [phase])
+
+  const startRecording = () => {
     if (isRecordingRef.current) return
     window.speechSynthesis.cancel()
     setAiSpeaking(false)
-
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition
-    if (!SR) { alert('Please use Chrome'); return }
+    if (!SR) { startTyping(); return }
 
     const rec = new SR()
     rec.continuous = true
     rec.interimResults = true
     rec.lang = 'en-US'
-    let finalText = ''
+    let finalText = transcriptRef.current ? transcriptRef.current + ' ' : ''
 
     rec.onstart = () => {
       isRecordingRef.current = true
       startTimeRef.current = Date.now()
-      setPhase('listening')
-      phaseRef.current = 'listening'
-
-      // Eye contact simulation
-      const eyeInterval = setInterval(() => {
-        const val = 0.6 + Math.random() * 0.35
-        setEyeContact(val)
-        eyeRef.current = val
-        const conf = 0.6 + Math.random() * 0.35
-        setConfidence(conf)
-        confidenceRef.current = conf
-      }, 2000)
-      rec._eyeInterval = eyeInterval
+      setTimeLeft(timeLimit)
+      goPhase('listening')
     }
-
     rec.onresult = (e) => {
       let interim = ''
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const t = e.results[i][0].transcript
-        if (e.results[i].isFinal) {
-          finalText += t + ' '
-          const fillers = (t.match(/\b(um|uh|like|you know|basically|literally)\b/gi) || []).length
-          fillerRef.current += fillers
-          setFillerCount(fillerRef.current)
-        } else {
-          interim = t
-        }
+        if (e.results[i].isFinal) finalText += t + ' '
+        else interim = t
       }
-      transcriptRef.current = finalText
+      transcriptRef.current = finalText.trim()
       setTranscript(finalText)
       setLiveTranscript(interim)
+      setFillerCount((finalText.match(LIVE_FILLERS) || []).length)
     }
-
-    rec.onerror = (e) => {
-      if (e.error === 'no-speech') return
-      console.log('Speech error:', e.error)
-    }
-
+    rec.onerror = (e) => { if (e.error !== 'no-speech') console.log('Speech error:', e.error) }
     rec.onend = () => {
-      // Auto restart if still in listening phase
       if (phaseRef.current === 'listening' && isRecordingRef.current) {
-        try { rec.start() } catch(e) {}
+        try { rec.start() } catch (e) {}
       }
     }
-
     recognitionRef.current = rec
     rec.start()
   }
 
-  const handleStopRecording = () => {
+  const stopRecording = () => {
     if (!isRecordingRef.current) return
     isRecordingRef.current = false
     clearInterval(timerRef.current)
-
+    durationRef.current = startTimeRef.current ? Math.round((Date.now() - startTimeRef.current) / 1000) : null
     if (recognitionRef.current) {
-      clearInterval(recognitionRef.current._eyeInterval)
       recognitionRef.current.onend = null
-      try { recognitionRef.current.stop() } catch(e) {}
+      try { recognitionRef.current.stop() } catch (e) {}
     }
-
-    setLiveTranscript('')
-    setPhase('processing')
-    phaseRef.current = 'processing'
-    evaluateAnswer()
+    // Give the recogniser a moment to flush its last words before showing them.
+    setTimeout(() => {
+      setLiveTranscript('')
+      setDraft(transcriptRef.current)
+      goPhase('review')
+    }, 400)
   }
 
-  const evaluateAnswer = async () => {
-    const currentIndex = currentQRef.current
-    const currentQuestion = questions[currentIndex]
-    const duration = startTimeRef.current
-      ? Math.round((Date.now() - startTimeRef.current) / 1000)
-      : 60
-    const answerText = transcriptRef.current || 'No answer provided'
+  const startTyping = () => {
+    window.speechSynthesis.cancel()
+    setAiSpeaking(false)
+    setTypedMode(true)
+    setDraft('')
+    goPhase('review')
+  }
 
-    let evalResult = {
-      question: currentQuestion.question,
-      answer: answerText,
-      final_score: 0,
-      answer_quality: 0,
-      dimensions: { relevance: 0, specificity: 0, correctness: 0, star_structure: 0 },
-      eye_contact_score: Math.round(eyeRef.current * 10 * 10) / 10,
-      confidence_score: Math.round(confidenceRef.current * 10 * 10) / 10,
-      what_was_good: 'Unable to evaluate',
-      what_was_missing: 'Unable to evaluate',
-      ideal_answer_summary: '',
-      improvement_tip: ''
+  const reRecord = () => {
+    setTranscript(''); transcriptRef.current = ''
+    setDraft('')
+    setFillerCount(0)
+    setTypedMode(false)
+    durationRef.current = null
+    startRecording()
+  }
+
+  const submitAnswer = async (answerText) => {
+    const index = currentQRef.current
+    const q = questions[index]
+    goPhase('processing')
+    setEvalError('')
+
+    const payload = {
+      question: q.question,
+      answer: answerText.trim(),
+      job_description: jd,
+      difficulty,
+      interview_type: type,
+      question_type: qType,
+      skill: q.skill || '',
+      what_to_look_for: q.what_to_look_for || '',
+      ideal_points: q.ideal_answer_points || [],
+      answer_duration: typedMode ? null : durationRef.current,
+      typed: typedMode,
     }
 
-    try {
-      const res = await axios.post(`${API_BASE}/evaluate`, {
-        question: currentQuestion.question,
-        answer: answerText,
-        job_description: jd,
-        difficulty,
-        interview_type: type,
-        ideal_points: currentQuestion.ideal_answer_points || [],
-        eye_contact: eyeRef.current,
-        confidence: confidenceRef.current,
-        filler_words: fillerRef.current,
-        answer_duration: duration
-      })
-      evalResult = { ...evalResult, ...res.data }
-      console.log('Evaluation:', evalResult)
-    } catch(e) {
-      console.error('Evaluation error:', e)
+    let data = null
+    for (let attempt = 0; attempt < 2 && !data; attempt++) {
+      try {
+        const res = await axios.post(`${API_BASE}/evaluate`, payload)
+        data = res.data
+      } catch (e) {
+        console.error('Evaluation error:', e)
+      }
+    }
+    if (!data) {
+      // Never record a fake score: let the student try again.
+      setDraft(answerText)
+      setEvalError("We couldn't score this answer (connection problem). Your answer is kept. Try submitting again.")
+      goPhase('review')
+      return
     }
 
-    const newResults = [...resultsRef.current, evalResult]
+    const result = { ...data, question: q.question, answer: answerText.trim(), skill: q.skill || data.skill, question_type: qType }
+    const newResults = [...resultsRef.current, result]
     setResults(newResults)
     resultsRef.current = newResults
 
-    const nextIndex = currentIndex + 1
-    if (nextIndex >= questions.length) {
-      const avg = newResults.reduce((a, r) => a + (r.final_score || 0), 0) / newResults.length
-      try {
-        await axios.post(`${API_BASE}/interview/save`, {
-          user_id: user.id,
-          role_name: role_name || 'Interview Session',
-          job_description: jd,
-          interview_type: type,
-          difficulty,
-          questions,
-          results: newResults,
-          overall_score: Math.round(avg * 10) / 10
-        })
-      } catch(e) { console.log('Save failed:', e) }
-      navigate('/scorecard', { state: { results: newResults, avg, jd, type, difficulty } })
+    if (index + 1 < questions.length) {
+      setCurrentQ(index + 1)
     } else {
-      setCurrentQ(nextIndex)
+      await finish(newResults)
     }
+  }
+
+  const finish = async (allResults) => {
+    setFinishing(true)
+    const avg = allResults.reduce((a, r) => a + (r.final_score || 0), 0) / allResults.length
+    try {
+      await axios.post(`${API_BASE}/interview/save`, {
+        role_name: role_name || 'Interview Session',
+        job_description: jd,
+        interview_type: type,
+        difficulty,
+        questions,
+        results: allResults,
+        overall_score: Math.round(avg * 10) / 10
+      }, { headers: await authHeaders() })
+    } catch (e) { console.log('Save failed:', e) }
+    navigate('/scorecard', { state: { results: allResults, avg, jd, type, difficulty, role_name, jd_profile, questions } })
   }
 
   if (!questions) return (
@@ -287,8 +290,9 @@ export default function InterviewRoom({ user }) {
   )
 
   const timerColor = timeLeft > 30 ? '#10b981' : timeLeft > 10 ? '#f59e0b' : '#ef4444'
-  const timerPct = (timeLeft / 90) * 100
-  const question = questions[currentQ]
+  const timerPct = (timeLeft / timeLimit) * 100
+  const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+  const draftWords = draft.trim() ? draft.trim().split(/\s+/).length : 0
 
   return (
     <div style={{ height: '100vh', background: '#050508', fontFamily: 'Inter,sans-serif', color: '#fff', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
@@ -304,41 +308,36 @@ export default function InterviewRoom({ user }) {
           <span style={{ fontSize: 13, color: '#60607a', marginLeft: 8 }}>{currentQ + 1}/{questions.length}</span>
         </div>
 
-        <div style={{ position: 'relative', width: 48, height: 48 }}>
-          <svg width="48" height="48" style={{ transform: 'rotate(-90deg)' }}>
-            <circle cx="24" cy="24" r="20" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="3" />
-            <circle cx="24" cy="24" r="20" fill="none" stroke={phase === 'listening' ? timerColor : 'rgba(255,255,255,0.15)'} strokeWidth="3"
-              strokeDasharray={`${2 * Math.PI * 20}`}
-              strokeDashoffset={`${2 * Math.PI * 20 * (1 - timerPct / 100)}`}
+        <div style={{ position: 'relative', width: 52, height: 52 }}>
+          <svg width="52" height="52" style={{ transform: 'rotate(-90deg)' }}>
+            <circle cx="26" cy="26" r="22" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="3" />
+            <circle cx="26" cy="26" r="22" fill="none" stroke={phase === 'listening' ? timerColor : 'rgba(255,255,255,0.15)'} strokeWidth="3"
+              strokeDasharray={`${2 * Math.PI * 22}`}
+              strokeDashoffset={`${2 * Math.PI * 22 * (1 - timerPct / 100)}`}
               style={{ transition: 'stroke-dashoffset 1s linear, stroke 0.5s' }} />
           </svg>
-          <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, color: phase === 'listening' ? timerColor : '#60607a' }}>{timeLeft}</div>
+          <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, color: phase === 'listening' ? timerColor : '#60607a' }}>{fmt(timeLeft)}</div>
         </div>
       </div>
 
       {/* Body */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', flex: 1, overflow: 'hidden' }}>
 
-        {/* Left — webcam */}
+        {/* Left: webcam */}
         <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12, borderRight: '1px solid rgba(255,255,255,0.06)', overflow: 'hidden' }}>
           <div style={{ position: 'relative', borderRadius: 16, overflow: 'hidden', background: '#0d0d14', flex: 1, border: '1px solid rgba(255,255,255,0.08)' }}>
             <video ref={videoRef} autoPlay muted playsInline style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }} />
             {phase === 'listening' && (
-              <>
-                <motion.div animate={{ opacity: [1, 0.3, 1] }} transition={{ duration: 1.2, repeat: Infinity }}
-                  style={{ position: 'absolute', top: 12, left: 12, display: 'flex', alignItems: 'center', gap: 6, background: 'rgba(239,68,68,0.25)', border: '1px solid rgba(239,68,68,0.5)', borderRadius: 100, padding: '4px 10px', fontSize: 11, fontWeight: 700, color: '#fca5a5' }}>
-                  <div style={{ width: 5, height: 5, borderRadius: '50%', background: '#ef4444' }} /> REC
-                </motion.div>
-                <div style={{ position: 'absolute', bottom: 12, left: 12, right: 12 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: 'rgba(255,255,255,0.5)', marginBottom: 3 }}>
-                    <span>Eye contact</span><span>{Math.round(eyeContact * 100)}%</span>
-                  </div>
-                  <div style={{ height: 2, background: 'rgba(255,255,255,0.1)', borderRadius: 1 }}>
-                    <motion.div animate={{ width: `${eyeContact * 100}%` }} transition={{ duration: 0.8 }}
-                      style={{ height: '100%', background: '#7c6ef7', borderRadius: 1 }} />
-                  </div>
-                </div>
-              </>
+              <motion.div animate={{ opacity: [1, 0.3, 1] }} transition={{ duration: 1.2, repeat: Infinity }}
+                style={{ position: 'absolute', top: 12, left: 12, display: 'flex', alignItems: 'center', gap: 6, background: 'rgba(239,68,68,0.25)', border: '1px solid rgba(239,68,68,0.5)', borderRadius: 100, padding: '4px 10px', fontSize: 11, fontWeight: 700, color: '#fca5a5' }}>
+                <div style={{ width: 5, height: 5, borderRadius: '50%', background: '#ef4444' }} /> REC
+              </motion.div>
+            )}
+            {phase === 'thinking' && (
+              <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: 'rgba(5,5,8,0.6)' }}>
+                <div style={{ fontSize: 48, fontWeight: 800, color: '#9d8ff9' }}>{thinkLeft}</div>
+                <div style={{ fontSize: 13, color: '#a0a0b8' }}>Thinking time. Pick your example and the result you'll end on.</div>
+              </div>
             )}
           </div>
 
@@ -346,26 +345,36 @@ export default function InterviewRoom({ user }) {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 2, height: 36, background: 'rgba(124,110,247,0.05)', borderRadius: 10, border: '1px solid rgba(124,110,247,0.1)', flexShrink: 0 }}>
               {[...Array(18)].map((_, i) => (
                 <motion.div key={i}
-                  animate={{ height: [3, Math.random() * 22 + 3, 3] }}
-                  transition={{ duration: 0.3 + Math.random() * 0.5, repeat: Infinity, delay: i * 0.04 }}
+                  animate={{ height: [3, 12 + (i % 5) * 3, 3] }}
+                  transition={{ duration: 0.4 + (i % 4) * 0.1, repeat: Infinity, delay: i * 0.04 }}
                   style={{ width: 2, background: '#7c6ef7', borderRadius: 1, opacity: 0.7 }} />
               ))}
             </div>
           )}
         </div>
 
-        {/* Right — question + controls */}
-        <div style={{ padding: 28, display: 'flex', flexDirection: 'column', gap: 16, overflow: 'auto' }}>
-          <div style={{ fontSize: 11, fontWeight: 600, color: '#7c6ef7', textTransform: 'uppercase', letterSpacing: '0.1em' }}>
-            Question {currentQ + 1} of {questions.length} · {question?.type}
+        {/* Right: question + controls */}
+        <div style={{ padding: 28, display: 'flex', flexDirection: 'column', gap: 14, overflow: 'auto' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <span style={{ fontSize: 11, fontWeight: 600, color: '#7c6ef7', textTransform: 'uppercase', letterSpacing: '0.1em' }}>
+              Question {currentQ + 1} of {questions.length} · {TYPE_LABELS[qType]}
+            </span>
+            {question?.skill && question.skill !== 'General' && (
+              <span style={{ fontSize: 11, color: '#06b6d4', background: 'rgba(6,182,212,0.08)', border: '1px solid rgba(6,182,212,0.25)', borderRadius: 100, padding: '3px 10px' }}>
+                Tests: {question.skill}
+              </span>
+            )}
           </div>
 
           <AnimatePresence mode="wait">
             <motion.div key={currentQ} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -12 }} transition={{ duration: 0.35 }}>
-              <div style={{ fontSize: 20, fontWeight: 700, lineHeight: 1.55, marginBottom: 12 }}>{question?.question}</div>
+              <div style={{ fontSize: 20, fontWeight: 700, lineHeight: 1.55, marginBottom: 10 }}>{question?.question}</div>
+              {question?.jd_reason && (
+                <div style={{ fontSize: 12, color: '#60607a', lineHeight: 1.6 }}>Why this is asked: {question.jd_reason}</div>
+              )}
               {aiSpeaking && (
                 <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 7, background: 'rgba(124,110,247,0.1)', border: '1px solid rgba(124,110,247,0.2)', borderRadius: 100, padding: '5px 12px', fontSize: 12, color: '#9d8ff9' }}>
+                  style={{ marginTop: 10, display: 'inline-flex', alignItems: 'center', gap: 7, background: 'rgba(124,110,247,0.1)', border: '1px solid rgba(124,110,247,0.2)', borderRadius: 100, padding: '5px 12px', fontSize: 12, color: '#9d8ff9' }}>
                   <motion.div animate={{ scale: [1, 1.4, 1] }} transition={{ duration: 0.8, repeat: Infinity }}
                     style={{ width: 5, height: 5, borderRadius: '50%', background: '#7c6ef7' }} />
                   Reading question...
@@ -374,53 +383,101 @@ export default function InterviewRoom({ user }) {
             </motion.div>
           </AnimatePresence>
 
-          {(transcript || liveTranscript) && (
-            <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.07)', borderRadius: 12, padding: 14, fontSize: 13, lineHeight: 1.8, color: '#a0a0b8', maxHeight: 160, overflowY: 'auto' }}>
+          {phase === 'ready' && (
+            <div style={{ fontSize: 12, color: '#60607a', lineHeight: 1.6 }}>
+              You have {fmt(timeLimit)} for this answer.{' '}
+              {!SR && 'Voice answers need Chrome or Edge, so type your answer below.'}
+            </div>
+          )}
+
+          {phase === 'listening' && (transcript || liveTranscript) && (
+            <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.07)', borderRadius: 12, padding: 14, fontSize: 13, lineHeight: 1.8, color: '#a0a0b8', maxHeight: 180, overflowY: 'auto' }}>
               <span style={{ color: '#e2e2e2' }}>{transcript}</span>
               <span style={{ color: '#555' }}>{liveTranscript}</span>
-              {phase === 'listening' && (
-                <motion.span animate={{ opacity: [1, 0] }} transition={{ duration: 0.5, repeat: Infinity }} style={{ color: '#7c6ef7' }}>|</motion.span>
-              )}
+              <motion.span animate={{ opacity: [1, 0] }} transition={{ duration: 0.5, repeat: Infinity }} style={{ color: '#7c6ef7' }}>|</motion.span>
             </div>
           )}
 
           {fillerCount > 0 && phase === 'listening' && (
             <div style={{ fontSize: 12, color: '#f59e0b', background: 'rgba(245,158,11,0.07)', border: '1px solid rgba(245,158,11,0.15)', borderRadius: 8, padding: '5px 10px' }}>
-              ⚠️ Filler words: {fillerCount}
+              Filler words so far: {fillerCount}. A short pause is fine.
             </div>
           )}
 
-          {phase === 'processing' && (
+          {phase === 'review' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontSize: 12, color: '#a0a0b8' }}>
+                {typedMode
+                  ? 'Type your answer. Write it the way you would say it.'
+                  : 'Check your answer. Fix any words the microphone got wrong, then submit.'}
+              </div>
+              <textarea value={draft} onChange={e => setDraft(e.target.value)} autoFocus
+                placeholder={typedMode ? 'Your answer...' : 'Nothing was picked up. Re-record, or type your answer here.'}
+                style={{ width: '100%', minHeight: 170, boxSizing: 'border-box', padding: 14, background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(124,110,247,0.3)', borderRadius: 12, color: '#e2e2e2', fontSize: 14, lineHeight: 1.7, fontFamily: 'Inter,sans-serif', resize: 'vertical', outline: 'none' }} />
+              <div style={{ fontSize: 11, color: '#60607a' }}>{draftWords} words{draftWords > 0 && draftWords < 8 ? ' · answers under 8 words count as not answered' : ''}</div>
+              {evalError && (
+                <div style={{ fontSize: 12, color: '#fca5a5', background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', borderRadius: 8, padding: '8px 10px' }}>{evalError}</div>
+              )}
+            </div>
+          )}
+
+          {(phase === 'processing' || finishing) && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}
               style={{ display: 'flex', alignItems: 'center', gap: 10, background: 'rgba(124,110,247,0.07)', border: '1px solid rgba(124,110,247,0.15)', borderRadius: 10, padding: 14 }}>
               <div style={{ width: 18, height: 18, border: '2px solid rgba(124,110,247,0.3)', borderTop: '2px solid #7c6ef7', borderRadius: '50%', animation: 'spin 0.7s linear infinite', flexShrink: 0 }} />
-              <span style={{ fontSize: 13, color: '#9d8ff9' }}>Evaluating your answer...</span>
+              <span style={{ fontSize: 13, color: '#9d8ff9' }}>{finishing ? 'Saving your interview...' : 'Scoring your answer...'}</span>
             </motion.div>
           )}
 
           <div style={{ flex: 1 }} />
 
-          <div style={{ display: 'flex', gap: 10 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {phase === 'speaking' && (
-              <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }}
-                onClick={() => { window.speechSynthesis.cancel(); setAiSpeaking(false); setPhase('ready'); phaseRef.current = 'ready' }}
-                style={{ flex: 1, padding: '14px', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 10, color: '#a0a0b8', fontSize: 14, cursor: 'pointer' }}>
-                Skip →
-              </motion.button>
+              <button onClick={skipReading} style={secondaryBtn}>Skip reading →</button>
             )}
+
             {phase === 'ready' && (
-              <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }}
-                onClick={handleStartRecording}
-                style={{ flex: 1, padding: '14px', background: 'linear-gradient(135deg,#7c6ef7,#9d8ff9)', border: 'none', borderRadius: 10, color: '#fff', fontSize: 15, fontWeight: 700, cursor: 'pointer', boxShadow: '0 0 24px rgba(124,110,247,0.25)' }}>
-                🎤 Start Answering
+              <>
+                {SR && (
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={startRecording} style={{ ...primaryBtn, flex: 2 }}>
+                      🎤 Start answering
+                    </motion.button>
+                    <button onClick={() => { setThinkLeft(THINK_SECONDS); goPhase('thinking') }} style={{ ...secondaryBtn, flex: 1 }}>
+                      Think for {THINK_SECONDS}s first
+                    </button>
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button onClick={startTyping} style={{ ...(SR ? secondaryBtn : primaryBtn), flex: 1 }}>⌨️ Type my answer</button>
+                  <button onClick={() => submitAnswer('')} style={{ ...ghostBtn, flex: 1 }}>Skip question</button>
+                </div>
+              </>
+            )}
+
+            {phase === 'thinking' && (
+              <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={startRecording} style={primaryBtn}>
+                I'm ready, start answering
               </motion.button>
             )}
+
             {phase === 'listening' && (
-              <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }}
-                onClick={handleStopRecording}
-                style={{ flex: 1, padding: '14px', background: 'linear-gradient(135deg,#ef4444,#dc2626)', border: 'none', borderRadius: 10, color: '#fff', fontSize: 15, fontWeight: 700, cursor: 'pointer' }}>
-                ⏹ Done Answering
+              <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={stopRecording}
+                style={{ ...primaryBtn, background: 'linear-gradient(135deg,#ef4444,#dc2626)', boxShadow: 'none' }}>
+                ⏹ Done answering
               </motion.button>
+            )}
+
+            {phase === 'review' && (
+              <>
+                <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={() => submitAnswer(draft)} style={primaryBtn}>
+                  Submit answer
+                </motion.button>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {SR && <button onClick={reRecord} style={{ ...secondaryBtn, flex: 1 }}>🎤 Record again</button>}
+                  <button onClick={() => submitAnswer('')} style={{ ...ghostBtn, flex: 1 }}>Skip question</button>
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -429,3 +486,7 @@ export default function InterviewRoom({ user }) {
     </div>
   )
 }
+
+const primaryBtn = { width: '100%', padding: '14px', background: 'linear-gradient(135deg,#7c6ef7,#9d8ff9)', border: 'none', borderRadius: 10, color: '#fff', fontSize: 15, fontWeight: 700, cursor: 'pointer', boxShadow: '0 0 24px rgba(124,110,247,0.25)' }
+const secondaryBtn = { width: '100%', padding: '12px', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 10, color: '#c8c8d8', fontSize: 13, cursor: 'pointer' }
+const ghostBtn = { width: '100%', padding: '12px', background: 'transparent', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, color: '#60607a', fontSize: 13, cursor: 'pointer' }

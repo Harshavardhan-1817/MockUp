@@ -1,8 +1,21 @@
-import re
-import os
-from langchain_groq import ChatGroq
-from dotenv import load_dotenv
+"""Interview question generation.
+
+Questions are planned from the job description instead of generated in one
+free-form prompt:
+
+1. The interview is split into slots in Python (intro, technical, behavioral,
+   closing), so "mixed" is a real mix and every interview starts and ends the
+   way real interviews do.
+2. One LLM call reads the JD, pulls out the role and skills, and writes one
+   question per slot, each tied to a different skill from the JD.
+"""
+
 import json
+import os
+import re
+
+from dotenv import load_dotenv
+from langchain_groq import ChatGroq
 
 load_dotenv()
 
@@ -12,56 +25,176 @@ llm = ChatGroq(
     api_key=os.getenv("GROQ_API_KEY"),
     model_name=os.getenv("GROQ_QUESTION_MODEL", "openai/gpt-oss-20b"),
     reasoning_effort=os.getenv("GROQ_REASONING_EFFORT", "low"),
+    temperature=0.6,
     model_kwargs={"include_reasoning": False},
 )
 
-def extract_role_name(jd: str) -> str:
-    try:
-        response = llm.invoke(f"Extract only the job title/role name from this job description. Return only the role name, nothing else, maximum 4 words. JD: {jd[:500]}")
-        return response.content.strip()
-    except:
-        return "Interview Session"
+LEVEL_GUIDANCE = {
+    "fresher": (
+        "The candidate is a student or fresh graduate. Their experience comes from college "
+        "projects, internships, hackathons, coursework, clubs and personal projects. Phrase "
+        "every question so these count (e.g. 'in a project, internship or course'). Technical "
+        "questions test fundamentals and how they would approach a problem, not years of "
+        "production experience."
+    ),
+    "mid": (
+        "The candidate has 2-5 years of experience. Ask about real work situations, ownership "
+        "of features, and practical trade-offs."
+    ),
+    "senior": (
+        "The candidate is senior. Ask about system-level decisions, leading others, trade-offs "
+        "at scale, and influencing without authority."
+    ),
+}
 
-def generate_questions(jd: str, interview_type: str, difficulty: str, count: int):
-    prompt = f"""Generate {count} interview questions for this job.
+SLOT_GUIDANCE = {
+    "intro": "Opening question: a version of 'Tell me about yourself' that asks them to connect their background to THIS role.",
+    "technical": "Technical question that tests ONE specific skill from the JD. Ask about a concept, a short scenario, or how they would approach a realistic task from the JD's responsibilities. Must be answerable verbally in 2-3 minutes (no long coding).",
+    "behavioral": "Behavioral question ('Tell me about a time...') that tests ONE competency the JD needs (e.g. teamwork, ownership, learning fast, handling feedback, communication). Mention the JD context where natural.",
+    "closing": "Closing question: 'Do you have any questions for us about the role or team?' phrased naturally for this company/role. The candidate is expected to ask 1-2 thoughtful questions.",
+}
 
-Job: {jd}
-Type: {interview_type}
-Level: {difficulty}
 
-Respond with ONLY a valid JSON array. No extra text, no markdown, no backticks:
-[{{"question":"your question","type":"{interview_type}","what_to_look_for":"what to look for","ideal_answer_points":["point1","point2"]}}]"""
+def plan_slots(interview_type: str, count: int) -> list:
+    """Decide the type of every question before asking the LLM."""
+    count = max(1, min(int(count or 5), 10))
+    slots = []
+    has_intro = count >= 4
+    has_closing = count >= 6
+    core = count - int(has_intro) - int(has_closing)
 
-    try:
-        response = llm.invoke(prompt)
-        text = response.content.strip()
-        text = text.replace("```json", "").replace("```", "").strip()
-        
-        json_match = re.search(r'\[.*\]', text, re.DOTALL)
-        if json_match:
-            text = json_match.group()
-        
-        parsed = json.loads(text)
-        print(f"Generated {len(parsed)} questions OK")
-        return parsed
-    except json.JSONDecodeError as e:
-        print(f"JSON parse error: {e}")
-        print(f"Raw text: {text[:300]}")
-        # Return a fallback question so interview doesn't break
-        return [{"question": f"Tell me about your experience relevant to this {interview_type} role.", "type": interview_type, "what_to_look_for": "General experience and fit", "ideal_answer_points": ["Relevant experience", "Clear communication", "Enthusiasm"]}]
-    except Exception as e:
-        print(f"Generation error: {e}")
-        raise e
-def extract_role_name(jd: str) -> str:
-    try:
-        response = llm.invoke(f"""Extract ONLY the job title from this job description. 
-Examples of good outputs: "Senior React Developer", "Data Scientist", "ML Engineer", "Product Manager"
-Return ONLY the job title, maximum 4 words, nothing else.
-JD: {jd[:800]}""")
-        role = response.content.strip().strip('"').strip("'")
-        # Clean up any extra text
-        if len(role) > 40:
-            role = role[:40]
-        return role
-    except:
-        return "Interview Session"
+    if interview_type == "technical":
+        core_slots = ["technical"] * core
+    elif interview_type == "behavioral":
+        core_slots = ["behavioral"] * core
+    else:  # mixed: alternate, technical first, technical gets the extra one
+        core_slots = ["technical" if i % 2 == 0 else "behavioral" for i in range(core)]
+
+    if has_intro:
+        slots.append("intro")
+    slots.extend(core_slots)
+    if has_closing:
+        slots.append("closing")
+    return slots
+
+
+def _parse_json(text: str):
+    text = text.strip().replace("```json", "").replace("```", "").strip()
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if match:
+        text = match.group()
+    return json.loads(text)
+
+
+def _build_prompt(jd: str, interview_type: str, difficulty: str, slots: list) -> str:
+    slot_lines = "\n".join(
+        f"{i + 1}. type={s}: {SLOT_GUIDANCE[s]}" for i, s in enumerate(slots)
+    )
+    return f"""You are planning a realistic job interview for this job description.
+
+JOB DESCRIPTION:
+\"\"\"{jd[:6000]}\"\"\"
+
+CANDIDATE LEVEL: {difficulty}
+{LEVEL_GUIDANCE.get(difficulty, LEVEL_GUIDANCE['fresher'])}
+
+STEP 1. Read the JD and extract:
+- role: the job title, max 4 words
+- must_have_skills: up to 8 skills/technologies/competencies the JD clearly requires
+- nice_to_have_skills: up to 5 skills the JD lists as a plus
+- responsibilities: up to 5 short phrases of what the person will actually do
+
+STEP 2. Write exactly {len(slots)} questions, one for each slot below, in this order:
+{slot_lines}
+
+RULES:
+- Each technical/behavioral question tests a DIFFERENT skill. Cover the must-have skills first.
+- "skill" = the skill or competency the question tests, in 1-4 words, taken from the JD.
+- "jd_reason" = a short quote or paraphrase of the JD line this question comes from (for intro/closing: why it matters for this role).
+- Questions must sound like a real interviewer speaking: one clear question, under 40 words, no multi-part lists of 4 sub-questions.
+- "what_to_look_for" = one sentence on what a strong answer shows.
+- "ideal_answer_points" = 3-4 concrete points a strong answer at this level would include.
+
+Return ONLY valid JSON, no markdown:
+{{
+  "role": "",
+  "must_have_skills": [],
+  "nice_to_have_skills": [],
+  "responsibilities": [],
+  "questions": [
+    {{"type": "", "skill": "", "jd_reason": "", "question": "", "what_to_look_for": "", "ideal_answer_points": []}}
+  ]
+}}"""
+
+
+def _fallback(slots: list, interview_type: str) -> dict:
+    generic = {
+        "intro": "Tell me about yourself and why this role interests you.",
+        "technical": "Walk me through a technical project you built. What problem did it solve and what would you improve?",
+        "behavioral": "Tell me about a time you had to learn something new quickly. How did you approach it?",
+        "closing": "Do you have any questions for us about the role or the team?",
+    }
+    return {
+        "role": "Interview Session",
+        "must_have_skills": [],
+        "nice_to_have_skills": [],
+        "responsibilities": [],
+        "questions": [
+            {
+                "type": s,
+                "skill": "General",
+                "jd_reason": "",
+                "question": generic[s],
+                "what_to_look_for": "A specific example with your own actions and a clear result.",
+                "ideal_answer_points": ["Specific example", "Your own actions", "Clear result"],
+            }
+            for s in slots
+        ],
+    }
+
+
+def generate_interview(jd: str, interview_type: str, difficulty: str, count: int) -> dict:
+    """Return {"role", "must_have_skills", ..., "questions": [...]}."""
+    slots = plan_slots(interview_type, count)
+    prompt = _build_prompt(jd, interview_type, difficulty, slots)
+
+    last_error = None
+    for _ in range(2):
+        try:
+            data = _parse_json(llm.invoke(prompt).content)
+            questions = data.get("questions") or []
+            if not questions:
+                raise ValueError("no questions returned")
+            # Trust our slot plan for the type, keep the order the model gave.
+            cleaned = []
+            for slot, q in zip(slots, questions):
+                if not isinstance(q, dict) or not str(q.get("question", "")).strip():
+                    continue
+                cleaned.append({
+                    "type": slot,
+                    "skill": str(q.get("skill") or "General")[:40],
+                    "jd_reason": str(q.get("jd_reason") or ""),
+                    "question": str(q["question"]).strip(),
+                    "what_to_look_for": str(q.get("what_to_look_for") or ""),
+                    "ideal_answer_points": [str(p) for p in (q.get("ideal_answer_points") or [])][:5],
+                })
+            if not cleaned:
+                raise ValueError("questions were empty")
+            # If the model returned fewer questions than planned, fill the rest.
+            if len(cleaned) < len(slots):
+                filler = _fallback(slots[len(cleaned):], interview_type)["questions"]
+                cleaned.extend(filler)
+            role = str(data.get("role") or "Interview Session").strip().strip('"')[:40]
+            return {
+                "role": role or "Interview Session",
+                "must_have_skills": [str(s) for s in (data.get("must_have_skills") or [])][:8],
+                "nice_to_have_skills": [str(s) for s in (data.get("nice_to_have_skills") or [])][:5],
+                "responsibilities": [str(s) for s in (data.get("responsibilities") or [])][:5],
+                "questions": cleaned,
+            }
+        except Exception as e:  # bad JSON or API error: retry once
+            last_error = e
+            print(f"Question generation attempt failed: {e}")
+
+    print(f"Falling back to generic questions: {last_error}")
+    return _fallback(slots, interview_type)
