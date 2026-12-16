@@ -25,7 +25,7 @@ export default function InterviewSetup({ user }) {
         job_description: jd, interview_type: type, difficulty, count
       })
       navigate('/interview', {
-        state: { questions: res.data.questions, role_name: res.data.role_name || 'Interview Session', jd, type, difficulty, user_id: user.id }
+        state: { questions: res.data.questions, role_name: res.data.role_name || 'Interview Session', jd_profile: res.data.jd_profile || null, jd, type, difficulty, user_id: user.id }
       })
     } catch(e) {
       setError('Failed to generate questions. Make sure your backend is running.')
