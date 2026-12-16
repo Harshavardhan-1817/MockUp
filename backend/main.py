@@ -7,7 +7,7 @@ from app.questions import generate_interview
 from app.evaluate import evaluate_answer, summarize_session
 from app.database import supabase
 
-app = FastAPI(title="MockUp API", version="1.0")
+app = FastAPI(title="MockUp API", version="2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -74,7 +74,7 @@ def current_user_id(authorization: Optional[str]) -> str:
 
 @app.get("/")
 def root():
-    return {"status": "MockUp API is live", "version": "1.0"}
+    return {"status": "MockUp API is live", "version": "2.0", "scoring": "rubric"}
 
 @app.post("/auth/signup")
 def signup(req: SignUpRequest):
