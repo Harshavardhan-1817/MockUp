@@ -13,6 +13,15 @@ const THINK_SECONDS = 30
 const LIVE_FILLERS = /\b(um+|uh+|uhm+|erm+|you know|i mean)\b/gi
 
 const SR = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null
+// Brave exposes the speech API but blocks the service behind it, so voice never records there.
+const IS_BRAVE = typeof navigator !== 'undefined' && !!navigator.brave
+
+const VOICE_ERRORS = {
+  network: "Voice input isn't working in this browser (Brave and some others block it). Use Chrome or Edge for voice answers, or type your answer below.",
+  'service-not-allowed': "Voice input isn't allowed in this browser. Use Chrome or Edge for voice answers, or type your answer below.",
+  'not-allowed': 'Microphone access is blocked. Allow the microphone from the icon in the address bar, or type your answer below.',
+  'audio-capture': 'No microphone was found. Plug one in, or type your answer below.',
+}
 
 export default function InterviewRoom({ user }) {
   const { state } = useLocation()
@@ -33,6 +42,9 @@ export default function InterviewRoom({ user }) {
   const [aiSpeaking, setAiSpeaking] = useState(false)
   const [evalError, setEvalError] = useState('')
   const [finishing, setFinishing] = useState(false)
+  const [voiceError, setVoiceError] = useState('')
+  const [reviewFirst, setReviewFirst] = useState(false)
+  const [reviewNote, setReviewNote] = useState('')
 
   const videoRef = useRef(null)
   const timerRef = useRef(null)
@@ -45,6 +57,8 @@ export default function InterviewRoom({ user }) {
   const phaseRef = useRef('speaking')
   const recognitionRef = useRef(null)
   const isRecordingRef = useRef(false)
+  const draftRef = useRef('')
+  const typedModeRef = useRef(false)
 
   const question = questions?.[currentQ]
   const qType = question?.type && TIME_LIMITS[question.type] ? question.type : (type === 'technical' ? 'technical' : 'behavioral')
@@ -54,6 +68,8 @@ export default function InterviewRoom({ user }) {
 
   useEffect(() => { resultsRef.current = results }, [results])
   useEffect(() => { currentQRef.current = currentQ }, [currentQ])
+  useEffect(() => { draftRef.current = draft }, [draft])
+  useEffect(() => { typedModeRef.current = typedMode }, [typedMode])
 
   // Webcam (for realism only; nothing is measured from it)
   useEffect(() => {
@@ -79,6 +95,7 @@ export default function InterviewRoom({ user }) {
     setTypedMode(false)
     setFillerCount(0)
     setEvalError('')
+    setReviewNote('')
     setTimeLeft(timeLimit)
     setThinkLeft(THINK_SECONDS)
     durationRef.current = null
@@ -121,15 +138,21 @@ export default function InterviewRoom({ user }) {
 
   // Answer timer
   useEffect(() => {
-    if (phase !== 'listening') { clearInterval(timerRef.current); return }
+    const typing = phase === 'review' && typedMode
+    if (phase !== 'listening' && !typing) { clearInterval(timerRef.current); return }
     timerRef.current = setInterval(() => {
       setTimeLeft(prev => {
-        if (prev <= 1) { clearInterval(timerRef.current); stopRecording(); return 0 }
+        if (prev <= 1) {
+          clearInterval(timerRef.current)
+          if (phaseRef.current === 'listening') stopRecording()
+          else submitAnswer(draftRef.current)
+          return 0
+        }
         return prev - 1
       })
     }, 1000)
     return () => clearInterval(timerRef.current)
-  }, [phase])
+  }, [phase, typedMode])
 
   // Thinking time
   useEffect(() => {
@@ -147,6 +170,7 @@ export default function InterviewRoom({ user }) {
     if (isRecordingRef.current) return
     window.speechSynthesis.cancel()
     setAiSpeaking(false)
+    setVoiceError('')
     if (!SR) { startTyping(); return }
 
     const rec = new SR()
@@ -157,6 +181,7 @@ export default function InterviewRoom({ user }) {
 
     rec.onstart = () => {
       isRecordingRef.current = true
+      rec._started = true
       startTimeRef.current = Date.now()
       setTimeLeft(timeLimit)
       goPhase('listening')
@@ -173,14 +198,39 @@ export default function InterviewRoom({ user }) {
       setLiveTranscript(interim)
       setFillerCount((finalText.match(LIVE_FILLERS) || []).length)
     }
-    rec.onerror = (e) => { if (e.error !== 'no-speech') console.log('Speech error:', e.error) }
+    rec.onerror = (e) => {
+      if (e.error === 'no-speech' || e.error === 'aborted') return
+      console.log('Speech error:', e.error)
+      if (VOICE_ERRORS[e.error]) voiceFailed(VOICE_ERRORS[e.error])
+    }
     rec.onend = () => {
       if (phaseRef.current === 'listening' && isRecordingRef.current) {
         try { rec.start() } catch (e) {}
       }
     }
     recognitionRef.current = rec
-    rec.start()
+    try { rec.start() } catch (err) { console.log(err); voiceFailed(VOICE_ERRORS.network); return }
+    // If the browser never starts listening, don't leave the student stuck.
+    setTimeout(() => {
+      if (!rec._started && recognitionRef.current === rec) voiceFailed(VOICE_ERRORS.network)
+    }, 4000)
+  }
+
+  const voiceFailed = (message) => {
+    isRecordingRef.current = false
+    clearInterval(timerRef.current)
+    if (recognitionRef.current) {
+      recognitionRef.current.onend = null
+      recognitionRef.current.onerror = null
+      try { recognitionRef.current.stop() } catch (err) { console.log(err) }
+      recognitionRef.current = null
+    }
+    setVoiceError(message)
+    setLiveTranscript('')
+    setTypedMode(true)
+    setDraft(transcriptRef.current)
+    setTimeLeft(timeLimit)
+    goPhase('review')
   }
 
   const stopRecording = () => {
@@ -192,12 +242,21 @@ export default function InterviewRoom({ user }) {
       recognitionRef.current.onend = null
       try { recognitionRef.current.stop() } catch (e) {}
     }
-    // Give the recogniser a moment to flush its last words before showing them.
+    // Give the recogniser a moment to flush its last words.
     setTimeout(() => {
       setLiveTranscript('')
-      setDraft(transcriptRef.current)
+      const heard = transcriptRef.current.trim()
+      const words = heard ? heard.split(/\s+/).length : 0
+      if (words >= 8 && !reviewFirst) {
+        submitAnswer(heard)
+        return
+      }
+      setDraft(heard)
+      setReviewNote(words === 0
+        ? "We didn't hear anything. Check your microphone and record again, or type your answer."
+        : 'Here is what we heard. Fix any wrong words, then submit.')
       goPhase('review')
-    }, 400)
+    }, 600)
   }
 
   const startTyping = () => {
@@ -205,6 +264,8 @@ export default function InterviewRoom({ user }) {
     setAiSpeaking(false)
     setTypedMode(true)
     setDraft('')
+    setReviewNote('')
+    setTimeLeft(timeLimit)
     goPhase('review')
   }
 
@@ -289,6 +350,7 @@ export default function InterviewRoom({ user }) {
     </div>
   )
 
+  const timerActive = phase === 'listening' || (phase === 'review' && typedMode)
   const timerColor = timeLeft > 30 ? '#10b981' : timeLeft > 10 ? '#f59e0b' : '#ef4444'
   const timerPct = (timeLeft / timeLimit) * 100
   const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
@@ -311,12 +373,12 @@ export default function InterviewRoom({ user }) {
         <div style={{ position: 'relative', width: 52, height: 52 }}>
           <svg width="52" height="52" style={{ transform: 'rotate(-90deg)' }}>
             <circle cx="26" cy="26" r="22" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="3" />
-            <circle cx="26" cy="26" r="22" fill="none" stroke={phase === 'listening' ? timerColor : 'rgba(255,255,255,0.15)'} strokeWidth="3"
+            <circle cx="26" cy="26" r="22" fill="none" stroke={timerActive ? timerColor : 'rgba(255,255,255,0.15)'} strokeWidth="3"
               strokeDasharray={`${2 * Math.PI * 22}`}
               strokeDashoffset={`${2 * Math.PI * 22 * (1 - timerPct / 100)}`}
               style={{ transition: 'stroke-dashoffset 1s linear, stroke 0.5s' }} />
           </svg>
-          <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, color: phase === 'listening' ? timerColor : '#60607a' }}>{fmt(timeLeft)}</div>
+          <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, color: timerActive ? timerColor : '#60607a' }}>{fmt(timeLeft)}</div>
         </div>
       </div>
 
@@ -385,8 +447,9 @@ export default function InterviewRoom({ user }) {
 
           {phase === 'ready' && (
             <div style={{ fontSize: 12, color: '#60607a', lineHeight: 1.6 }}>
-              You have {fmt(timeLimit)} for this answer.{' '}
+              You have {fmt(timeLimit)} for this answer. The timer starts when you start answering.{' '}
               {!SR && 'Voice answers need Chrome or Edge, so type your answer below.'}
+              {SR && IS_BRAVE && <span style={{ color: '#fcd34d' }}>You're using Brave, which blocks voice input. Use Chrome or Edge to answer by voice, or type your answer.</span>}
             </div>
           )}
 
@@ -407,14 +470,17 @@ export default function InterviewRoom({ user }) {
           {phase === 'review' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ fontSize: 12, color: '#a0a0b8' }}>
-                {typedMode
-                  ? 'Type your answer. Write it the way you would say it.'
-                  : 'Check your answer. Fix any words the microphone got wrong, then submit.'}
+                {reviewNote || (typedMode
+                  ? 'Type your answer the way you would say it. The timer is running.'
+                  : 'Check your answer. Fix any words the microphone got wrong, then submit.')}
               </div>
               <textarea value={draft} onChange={e => setDraft(e.target.value)} autoFocus
                 placeholder={typedMode ? 'Your answer...' : 'Nothing was picked up. Re-record, or type your answer here.'}
                 style={{ width: '100%', minHeight: 170, boxSizing: 'border-box', padding: 14, background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(124,110,247,0.3)', borderRadius: 12, color: '#e2e2e2', fontSize: 14, lineHeight: 1.7, fontFamily: 'Inter,sans-serif', resize: 'vertical', outline: 'none' }} />
               <div style={{ fontSize: 11, color: '#60607a' }}>{draftWords} words{draftWords > 0 && draftWords < 8 ? ' · answers under 8 words count as not answered' : ''}</div>
+              {voiceError && (
+                <div style={{ fontSize: 12, color: '#fcd34d', background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.25)', borderRadius: 8, padding: '8px 10px' }}>{voiceError}</div>
+              )}
               {evalError && (
                 <div style={{ fontSize: 12, color: '#fca5a5', background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', borderRadius: 8, padding: '8px 10px' }}>{evalError}</div>
               )}
@@ -448,8 +514,14 @@ export default function InterviewRoom({ user }) {
                     </button>
                   </div>
                 )}
+                {SR && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#60607a', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={reviewFirst} onChange={e => setReviewFirst(e.target.checked)} />
+                    Let me check what the mic heard before submitting
+                  </label>
+                )}
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button onClick={startTyping} style={{ ...(SR ? secondaryBtn : primaryBtn), flex: 1 }}>⌨️ Type my answer</button>
+                  <button onClick={startTyping} style={{ ...(SR && !IS_BRAVE ? secondaryBtn : primaryBtn), flex: 1 }}>⌨️ Type my answer</button>
                   <button onClick={() => submitAnswer('')} style={{ ...ghostBtn, flex: 1 }}>Skip question</button>
                 </div>
               </>
