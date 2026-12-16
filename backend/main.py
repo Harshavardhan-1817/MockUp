@@ -164,6 +164,7 @@ def questions(req: QuestionRequest):
         return {
             "questions": plan["questions"],
             "role_name": plan["role"],
+            "tailored": plan.get("tailored", True),
             "jd_profile": {
                 "must_have_skills": plan["must_have_skills"],
                 "nice_to_have_skills": plan["nice_to_have_skills"],

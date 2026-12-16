@@ -43,6 +43,7 @@ export default function InterviewRoom({ user }) {
   const [evalError, setEvalError] = useState('')
   const [finishing, setFinishing] = useState(false)
   const [voiceError, setVoiceError] = useState('')
+  const [camError, setCamError] = useState('')
   const [reviewFirst, setReviewFirst] = useState(false)
   const [reviewNote, setReviewNote] = useState('')
 
@@ -58,6 +59,7 @@ export default function InterviewRoom({ user }) {
   const recognitionRef = useRef(null)
   const isRecordingRef = useRef(false)
   const draftRef = useRef('')
+  const streamRef = useRef(null)
   const typedModeRef = useRef(false)
 
   const question = questions?.[currentQ]
@@ -73,18 +75,38 @@ export default function InterviewRoom({ user }) {
 
   // Webcam (for realism only; nothing is measured from it)
   useEffect(() => {
-    navigator.mediaDevices?.getUserMedia({ video: true, audio: false })
-      .then(stream => { if (videoRef.current) videoRef.current.srcObject = stream })
-      .catch(() => {})
+    startCamera()
     return () => {
-      if (videoRef.current?.srcObject)
-        videoRef.current.srcObject.getTracks().forEach(t => t.stop())
+      streamRef.current?.getTracks().forEach(t => t.stop())
+      streamRef.current = null
       window.speechSynthesis.cancel()
       clearInterval(timerRef.current)
       clearInterval(thinkRef.current)
       if (recognitionRef.current) { recognitionRef.current.onend = null; try { recognitionRef.current.stop() } catch (e) {} }
     }
   }, [])
+
+  function startCamera() {
+    setCamError('')
+    if (!navigator.mediaDevices?.getUserMedia) { setCamError('This browser does not support the camera.'); return }
+    navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+      .then(stream => {
+        streamRef.current?.getTracks().forEach(t => t.stop())
+        streamRef.current = stream
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream
+          videoRef.current.play?.().catch(() => {})
+        }
+      })
+      .catch(err => {
+        console.log('Camera error:', err)
+        const name = err?.name || ''
+        if (name === 'NotAllowedError') setCamError('Camera access is blocked. Click the camera icon in the address bar, allow it, then press Retry.')
+        else if (name === 'NotReadableError' || name === 'AbortError') setCamError('Your camera is being used by another app or browser tab (for example Brave, Zoom or Teams). Close it, then press Retry.')
+        else if (name === 'NotFoundError' || name === 'OverconstrainedError') setCamError('No camera was found on this device.')
+        else setCamError("The camera couldn't start. Press Retry, or continue without it. The camera isn't used for scoring.")
+      })
+  }
 
   // New question: reset and read it aloud
   useEffect(() => {
@@ -389,6 +411,12 @@ export default function InterviewRoom({ user }) {
         <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12, borderRight: '1px solid rgba(255,255,255,0.06)', overflow: 'hidden' }}>
           <div style={{ position: 'relative', borderRadius: 16, overflow: 'hidden', background: '#0d0d14', flex: 1, border: '1px solid rgba(255,255,255,0.08)' }}>
             <video ref={videoRef} autoPlay muted playsInline style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }} />
+            {camError && (
+              <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24, textAlign: 'center' }}>
+                <div style={{ fontSize: 13, color: '#a0a0b8', lineHeight: 1.6, maxWidth: 320 }}>📷 {camError}</div>
+                <button onClick={startCamera} style={{ padding: '8px 16px', background: 'rgba(124,110,247,0.15)', border: '1px solid rgba(124,110,247,0.4)', borderRadius: 8, color: '#c8c0ff', fontSize: 13, cursor: 'pointer' }}>Retry camera</button>
+              </div>
+            )}
             {phase === 'listening' && (
               <motion.div animate={{ opacity: [1, 0.3, 1] }} transition={{ duration: 1.2, repeat: Infinity }}
                 style={{ position: 'absolute', top: 12, left: 12, display: 'flex', alignItems: 'center', gap: 6, background: 'rgba(239,68,68,0.25)', border: '1px solid rgba(239,68,68,0.5)', borderRadius: 100, padding: '4px 10px', fontSize: 11, fontWeight: 700, color: '#fca5a5' }}>
