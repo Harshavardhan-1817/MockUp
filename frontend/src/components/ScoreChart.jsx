@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { own } from '../lib/owned'
 import './ScoreChart.css'
 
 const H = 220
-const PAD = { top: 26, right: 26, bottom: 30, left: 30 }
+const PAD = { top: 26, right: 42, bottom: 30, left: 30 }
 
 /** Score over time. points: [{id, score, title, date, interview}], oldest first. */
-export function ScoreChart({ points }) {
+export function ScoreChart({ points, user }) {
   const box = useRef(null)
   const [width, setWidth] = useState(640)
   const [active, setActive] = useState(null)
@@ -42,15 +43,14 @@ export function ScoreChart({ points }) {
           const half = Math.min(step / 2, 24)
           return (
             <a key={p.id} href={href} aria-label={`${p.date}, ${p.title}: ${p.score.toFixed(1)} out of 10. Open scorecard`}
-              onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); navigate(href, { state: { interview: p.interview } }) }}
+              onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); navigate(href, { state: own(user, { interview: p.interview }) }) }}
               onFocus={() => setActive(i)} onBlur={() => setActive(null)} onMouseEnter={() => setActive(i)}>
               <rect className="chart-hit" x={x(i) - half} y={PAD.top - 10} width={half * 2} height={H - PAD.top - PAD.bottom + 20} />
               <circle className={active === i ? 'chart-dot chart-dot-on' : 'chart-dot'} cx={x(i)} cy={y(p.score)} r={active === i ? 7 : 5} />
             </a>
           )
         })}
-        <text className="chart-axis" x={PAD.left + 2} y={y(7) - 6} aria-hidden="true">Interview ready, 7</text>
-        {active !== last && <text className="chart-value" x={x(last)} y={y(points[last].score) - 13} textAnchor="middle" aria-hidden="true">{points[last].score.toFixed(1)}</text>}
+        {active !== last && <text className="chart-value" x={x(last) + 11} y={y(points[last].score) + 5} aria-hidden="true">{points[last].score.toFixed(1)}</text>}
       </svg>
       {shown && (
         <div className={`chart-tip ${y(shown.score) < 90 ? 'chart-tip-below' : ''}`} aria-hidden="true"

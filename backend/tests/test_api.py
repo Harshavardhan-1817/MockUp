@@ -116,6 +116,11 @@ def test_ai_errors(client, mode, url, body, name):
     assert call().status_code == 200
 
 
+def test_summary_of_incomplete_results(client):
+    odd = {"status": "answered", "question": None, "rubric": [{"label": "Result", "mark": None, "status": None}]}
+    assert client.post("/evaluate/summary", json={"results": [odd]}).status_code == 200
+
+
 def test_a_crash_is_hidden_and_keeps_cors_headers(client, monkeypatch):
     def crash(*_, **__):
         raise RuntimeError("SECRET")
@@ -163,6 +168,68 @@ def test_save_and_read_back(client):
     history = client.get("/interview/history/u1").json()["history"]
     assert len(history) == 4 and history[0]["id"] == saved["id"]
     assert [h["created_at"] for h in history] == sorted((h["created_at"] for h in history), reverse=True)
+
+
+def with_client_id(client_id):
+    return {**SAVE, "results": [{"final_score": 5, "answer": "A", "session": {"client_id": client_id}}]}
+
+
+def test_saving_again_adds_nothing(client, anonymous):
+    before = len(interviews)
+    first = client.post("/interview/save", json=with_client_id("abc-1")).json()
+    assert client.post("/interview/save", json=with_client_id("abc-1")).json() == first
+    assert client.post("/interview/save", json=with_client_id("abc-2")).json()["id"] != first["id"]
+    other = anonymous.post("/interview/save", headers={"Authorization": "Bearer test-token-u2"}, json=with_client_id("abc-1"))
+    assert other.json()["id"] != first["id"]
+    assert len(interviews) == before + 3
+
+
+@pytest.mark.parametrize("results", [[], [{"session": None}], [{"session": {}}], [{"session": {"client_id": None}}]])
+def test_saving_without_a_client_id(client, results):
+    ids = {client.post("/interview/save", json={**SAVE, "results": results}).json()["id"] for _ in range(2)}
+    assert len(ids) == 2
+
+
+@pytest.mark.parametrize("client_id", ["", "x" * 101, 5, {"a": 1}, "a b", "a,b"])
+def test_bad_client_id(client, client_id):
+    res = client.post("/interview/save", json=with_client_id(client_id))
+    assert res.status_code == 422 and res.json()["detail"].startswith("Something")
+
+
+@pytest.mark.parametrize("code,status,added", [("42883", 200, 1), ("PGRST100", 200, 1), ("57014", 503, 0), ("PGRST301", 401, 0)])
+def test_when_the_lookup_fails(client, monkeypatch, code, status, added):
+    """Only a column that cannot be searched may lead to a blind insert."""
+    from fake_server import FakeQuery
+    from postgrest.exceptions import APIError
+    real, before = FakeQuery.execute, len(interviews)
+
+    def execute(self):
+        if self.new_rows is None:
+            raise APIError({"message": "SECRET", "code": code})
+        return real(self)
+
+    monkeypatch.setattr(FakeQuery, "execute", execute)
+    assert client.post("/interview/save", json=with_client_id("abc")).status_code == status
+    assert len(interviews) == before + added
+
+
+def test_the_lookup_sent_to_the_real_database(monkeypatch):
+    """The request the real client library makes for the JSON path."""
+    import httpx
+    from postgrest import SyncPostgrestClient
+    import main
+
+    seen = []
+
+    def reply(request):
+        seen.append(request.url)
+        return httpx.Response(200, json=[{"id": 7}])
+
+    http = httpx.Client(transport=httpx.MockTransport(reply), base_url="http://db.invalid")
+    db = SyncPostgrestClient("http://db.invalid")
+    db.session = http
+    assert main.saved_interview_id(db, "u1", "abc-1") == "7"
+    assert dict(seen[0].params) == {"select": "id", "user_id": "eq.u1", "results->0->session->>client_id": "eq.abc-1", "limit": "1"}
 
 
 def test_other_students_interviews_are_out_of_reach(client, anonymous):

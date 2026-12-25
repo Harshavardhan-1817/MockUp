@@ -1,18 +1,14 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { supabase } from '../supabase'
 import { AuthForm, AuthLayout } from '../components/AuthLayout'
 
 export default function Login() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const navigate = useNavigate()
 
-  const signIn = async () => {
-    const res = await supabase.auth.signInWithPassword({ email: email.trim(), password })
-    if (!res.error) navigate('/dashboard')
-    return res
-  }
+  // App.jsx opens the dashboard once Supabase reports the new login.
+  const signIn = () => supabase.auth.signInWithPassword({ email: email.trim(), password })
 
   return (
     <AuthLayout title="Sign in">

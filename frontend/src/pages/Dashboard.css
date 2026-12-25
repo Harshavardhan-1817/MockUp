@@ -21,7 +21,9 @@
 .db-stats dt { color: var(--ink-2); font-size: .95rem; }
 .db-stats dd { font-family: var(--display); font-weight: 650; font-size: 1.7rem; line-height: 1.25; }
 .db-stats small { font-family: var(--body); font-weight: 400; font-size: .95rem; color: var(--ink-3); }
-.db-chart h3 { font-size: 1rem; margin-bottom: 10px; }
+.db-chart h3 { font-size: 1rem; margin-bottom: 4px; }
+.db-goal { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--ink-2); font-size: .9rem; }
+.db-goal::before { content: ''; width: 24px; border-top: 1.5px dashed var(--ink-3); }
 .db-progress { display: grid; gap: 28px; }
 
 .db-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; margin-bottom: 14px; }
@@ -56,6 +58,8 @@
   .db-list .btn { padding: 8px 12px; font-size: .95rem; }
 }
 @media (max-width: 480px) {
+  .db-filter { width: 100%; flex-wrap: nowrap; }
+  .db-filter button { flex: 1 1 auto; padding: 8px 6px; font-size: .95rem; }
   .db { padding-top: 28px; }
   .db-actions { width: 100%; }
   .db-actions .btn { flex: 1; }

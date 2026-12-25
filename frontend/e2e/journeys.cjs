@@ -90,6 +90,13 @@ async function open(browser) {
       await page.waitForTimeout(1200)
       await button('Done answering').click()
     },
+    signInAsU2: async () => {
+      await button('Sign out').click()
+      await page.fill('#email', 'bala@example.com')
+      await page.fill('#password', 'secret1')
+      await page.locator('form button').click()
+      await page.getByText('Hi, Bala').waitFor()
+    },
     scorecard: async () => {
       await page.waitForURL('**/scorecard/**')
       await page.getByRole('heading', { name: 'Your marked answers' }).waitFor()
@@ -178,17 +185,78 @@ const journeys = {
     await s.scorecard()
     const card = await page.evaluate(() => window.history.state.idx)
     await page.getByRole('link', { name: 'Dashboard' }).click()
-    await s.button('Sign out').click()
-    await page.fill('#email', 'bala@example.com')
-    await page.fill('#password', 'secret1')
-    await page.locator('form button').click()
-    await page.getByText('Hi, Bala').waitFor()
+    await s.signInAsU2()
     assert.equal(await s.button('Discard').count(), 0, "u2 sees u1's unfinished interview")
     // Pick the scorecard from the back button's list. React Router numbers its history entries.
     await page.evaluate((idx) => window.history.go(idx - window.history.state.idx), card)
     await page.waitForTimeout(1000)
     const seen = await page.locator('main').innerText()
     assert.ok(!seen.includes('Junior Python Developer'), `u2 sees u1's interview at ${page.url()}`)
+  },
+  'users switch while results are being saved': async (s) => {
+    const { page } = s
+    const before = (await history('u1')).length
+    await s.setup()
+    for (const n of [1, 2]) await s.type(n)
+    await mode({ delay: { summary: 4 } })
+    await s.type(3)
+    await page.getByText('Writing your summary.').waitFor()
+    await page.getByRole('link', { name: 'Leave' }).click()
+    await s.signInAsU2()
+    await page.waitForTimeout(4500) // the summary has arrived by now
+    assert.equal((await history('u2')).length, 0, "u1's interview was saved to u2's account")
+    assert.equal((await history('u1')).length, before)
+    // u1 comes back and finishes it.
+    await mode({ delay: { summary: 0 } })
+    await page.evaluate(([key, value]) => localStorage.setItem(key, value), [TOKEN_KEY, JSON.stringify(login('u1', 'asha@example.com'))])
+    await page.goto(`${WEB}/dashboard`)
+    await page.getByRole('link', { name: 'Continue' }).click()
+    await s.scorecard()
+    assert.equal((await history('u1')).length, before + 1)
+  },
+  'save reply lost, then retried: one row, one summary': async (s) => {
+    const before = (await history('u1')).length
+    let summaries = 0
+    s.page.on('request', r => { if (r.url().endsWith('/evaluate/summary') && r.method() === 'POST') summaries++ })
+    await s.context.route('**/interview/save', async r => { await r.fetch(); await r.abort() }) // stored, but the browser never hears it
+    await s.setup()
+    for (const n of [1, 2, 3]) await s.type(n)
+    const retry = s.button('Try saving again')
+    await retry.click()
+    await retry.waitFor()
+    await s.button('View results anyway').click()
+    await s.page.getByText('Not saved yet').waitFor()
+    await s.context.unroute('**/interview/save')
+    await retry.click()
+    await s.scorecard()
+    assert.equal(summaries, 1)
+    assert.equal((await history('u1')).length, before + 1)
+  },
+  'back while recording asks first': async (s) => {
+    const { page } = s
+    const dialog = page.getByRole('dialog')
+    await s.setup()
+    await s.button('Start answering').click()
+    await s.button('Done answering').waitFor()
+    for (const leave of [() => page.goBack(), () => page.getByRole('link', { name: 'Leave' }).click()]) {
+      await leave()
+      await dialog.waitFor()
+      await s.button('Stay here').click()
+      await dialog.waitFor({ state: 'detached' })
+      assert.match(page.url(), /\/interview$/)
+    }
+    await page.waitForTimeout(800)
+    await s.button('Done answering').click() // still recording
+    await s.question(2)
+    await page.goBack() // nothing to lose now
+    await page.waitForURL('**/setup')
+    await s.button('Resume').click()
+    await s.question(2)
+    await s.button('Start answering').click()
+    await s.button('Done answering').waitFor()
+    await page.goBack()
+    await dialog.getByRole('button', { name: 'Leave' }).click()
+    await page.waitForURL('**/setup')
   },
 }
 

@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import Annotated, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -6,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from postgrest.exceptions import APIError
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from app.auth import User, current_user
 from app.database import user_db
@@ -80,6 +81,20 @@ class SaveInterviewRequest(BaseModel):
     questions: list = Field(max_length=MAX_QUESTIONS)
     results: List[dict] = Field(max_length=MAX_QUESTIONS)
     overall_score: Optional[float] = Field(None, ge=0, le=10)  # None: nothing could be scored
+
+    @field_validator("results")
+    @classmethod
+    def client_id_is_a_short_string(cls, results):
+        value = client_id(results)
+        if value is not None and not (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", value)):
+            raise ValueError("invalid client_id")
+        return results
+
+
+def client_id(results: list):
+    """The id the browser gave this interview, so saving it twice can be recognised."""
+    session = results[0].get("session") if results else None
+    return session.get("client_id") if isinstance(session, dict) else None
 
 
 # ---------------------------------------------------------------------------
@@ -200,10 +215,28 @@ def evaluate_summary(req: SummaryRequest, user: SignedIn):
     return summarize_session(req.results, req.role_name, req.difficulty)
 
 
+def saved_interview_id(db, user_id: str, wanted: str) -> Optional[str]:
+    """Id of the interview this student already saved with this client_id, or None."""
+    try:
+        found = (db.table("interviews").select("id").eq("user_id", user_id)
+                 .eq("results->0->session->>client_id", wanted).limit(1).execute().data)
+    except APIError as e:
+        # 42..., 22... and PGRST1...: this column cannot be searched. Saving twice is better than not at all.
+        if not str(e.code).startswith(("42", "22", "PGRST1")):
+            raise
+        log.warning("Could not look for an earlier save: %r", e)
+        return None
+    return str(found[0]["id"]) if found else None
+
+
 @app.post("/interview/save")
 def save_interview(req: SaveInterviewRequest, user: SignedIn):
     try:
         with user_db(user.token) as db:
+            wanted = client_id(req.results)
+            earlier = saved_interview_id(db, user.id, wanted) if wanted else None
+            if earlier:
+                return {"success": True, "id": earlier}
             saved = db.table("interviews").insert({"user_id": user.id, **req.model_dump()}).execute()
         return {"success": True, "id": str(saved.data[0]["id"])}
     except Exception as e:

@@ -107,13 +107,18 @@ textarea.input { resize: vertical; line-height: 1.6; }
 .notice-warn { background: var(--amber-tint); border-color: #eccf8d; color: #6b4300; }
 .spinner { width: 18px; height: 18px; border: 2.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; flex-shrink: 0; }
 .center-screen { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; color: var(--pen); }
+.page-error { display: grid; gap: 16px; align-content: center; min-height: 80vh; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 640px) {
   .wrap { padding: 0 16px; }
   .sheet { padding: 18px; }
-  .topbar-actions .btn { padding: 8px 12px; font-size: .92rem; }
+  .topbar-actions .btn { padding: 8px 12px; font-size: .92rem; white-space: nowrap; }
+}
+@media (max-width: 400px) {
+  .topbar-actions { gap: 2px; }
+  .topbar-actions .btn { padding: 8px 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }

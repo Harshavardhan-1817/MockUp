@@ -46,4 +46,4 @@ Out: `{"interview": interview}`; 404 when it does not exist or belongs to someon
 - `results[0].session = {client_id, summary, must_have_skills[]}` = session-level data, kept here because the table has no column for it. Older rows do not have it.
 
 ## Deploying
-Deploy the frontend first, then the backend. The new frontend works with the 2.0 backend (typing instead of voice); the old frontend does not work with the 3.0 backend, because it sends no login.
+Deploy the frontend first, then the backend. The new frontend works with the 2.0 backend (typing instead of voice); the old frontend does not work with the 3.0 backend, because it sends no login. The database rules in `backend/sql/interviews_rls.sql` have steps before and after; see the README.

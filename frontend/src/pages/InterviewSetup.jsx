@@ -3,6 +3,8 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
 import { LEVEL_NAMES, TYPE_LABELS } from '../lib/levels'
 import { clearSession, loadSession } from '../lib/session'
+import { MAX_CHARS, limitNote } from '../lib/limits'
+import { own, owned } from '../lib/owned'
 import { canRecord, micError, openMic } from '../lib/recorder'
 import { Spinner, TopBar } from '../components/ui'
 import './InterviewSetup.css'
@@ -25,11 +27,11 @@ const pick = (options, value, fallback) => (options.some(([id]) => id === value)
 
 export default function InterviewSetup({ user }) {
   const navigate = useNavigate()
-  const prefill = useLocation().state?.prefill
+  const prefill = owned(user, useLocation().state)?.prefill
   const [unfinished] = useState(() => loadSession(user.id))
   const [startNew, setStartNew] = useState(false)
 
-  const [jd, setJd] = useState(prefill?.jd || '')
+  const [jd, setJd] = useState((prefill?.jd || '').slice(0, MAX_CHARS))
   const [type, setType] = useState(() => pick(TYPES, prefill?.type, 'behavioral'))
   const [difficulty, setDifficulty] = useState(() => pick(LEVELS, prefill?.difficulty, 'fresher'))
   const [count, setCount] = useState(5)
@@ -55,12 +57,13 @@ export default function InterviewSetup({ user }) {
   }, [])
 
   const words = jd.trim() ? jd.trim().split(/\s+/).length : 0
+  const jdLimit = limitNote(jd.length)
   const [least, most] = MINUTES[type].map(m => Math.round(m * count))
 
   const launch = (data) => {
     clearSession(user.id)
     navigate('/interview', {
-      state: { questions: data.questions, role_name: data.role_name || prefill?.role_name || '', jd_profile: data.jd_profile || null, jd, type, difficulty },
+      state: own(user, { questions: data.questions, role_name: data.role_name || prefill?.role_name || '', jd_profile: data.jd_profile || null, jd, type, difficulty }),
     })
   }
 
@@ -73,7 +76,7 @@ export default function InterviewSetup({ user }) {
     setError('')
     setGeneral(null)
     try {
-      const data = await api.generateQuestions({ job_description: jd, interview_type: type, difficulty, count })
+      const data = await api.generateQuestions(user.id, { job_description: jd, interview_type: type, difficulty, count })
       if (!mountedRef.current) return
       if (!data?.questions?.length) setError("We didn't get any questions back. Please try again.")
       else if (data.tailored === false) setGeneral(data) // the student decides, we don't swap them in quietly
@@ -102,7 +105,7 @@ export default function InterviewSetup({ user }) {
               <div className="field">
                 <label htmlFor="jd">Job description</label>
                 <textarea
-                  id="jd" ref={jdRef} className="input su-jd" value={jd} maxLength={20000} rows={9} aria-describedby="jd-hint" aria-invalid={missingJd}
+                  id="jd" ref={jdRef} className="input su-jd" value={jd} maxLength={MAX_CHARS} rows={9} aria-describedby="jd-hint" aria-invalid={missingJd}
                   onChange={(e) => { setJd(e.target.value); setMissingJd(false) }}
                   placeholder="Paste everything: responsibilities, skills and requirements."
                 />
@@ -110,7 +113,7 @@ export default function InterviewSetup({ user }) {
                   {missingJd ? <span className="su-bad">Paste a job description first. Any job post you would apply to works.</span>
                     : !words ? 'From LinkedIn, Naukri, a college placement notice or anywhere else.'
                       : words < SHORT_JD ? <span className="su-warn">{words} {words === 1 ? 'word' : 'words'}. Paste the full job description for better questions.</span>
-                        : `${words} words`}
+                        : <>{words} words{jdLimit && <span className="su-warn"> ({jdLimit})</span>}</>}
                 </p>
               </div>
 

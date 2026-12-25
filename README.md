@@ -9,7 +9,7 @@ The demo runs on a free server that sleeps when nobody is using it. The first re
 ## What it does
 
 - Writes questions from the job description: introduction, technical, behavioral and closing. Choose technical, behavioral or mixed, a level, and how many.
-- Lets you answer out loud in any modern browser, or by typing. Recordings are turned into text on the server with Whisper.
+- Lets you answer out loud in any modern browser, or by typing. Spoken answers have a time limit, typed ones don't. Recordings are turned into text on the server with Whisper.
 - Marks every answer against a fixed checklist and quotes your own words as evidence.
 - Shows your marked answer, what to fix first, a next step, and your answer rewritten. Facts you didn't mention are left as [brackets] for you to fill in.
 - Keeps an unfinished interview if you refresh or lose your connection.
@@ -24,7 +24,7 @@ The demo runs on a free server that sleeps when nobody is using it. The first re
 
 Only what you say counts. Camera, voice and accent are never scored. Speaking pace and filler words are shown as tips and don't change the score.
 
-A blank or very short answer (under 8 words) scores 0. If scoring fails, the answer is shown as "Not scored" and left out of the average. It is never turned into a zero.
+A blank or very short answer scores 0. Very short means under 8 words, or under 3 when it is your turn to ask the questions. If scoring fails, the answer is shown as "Not scored" and left out of the average. It is never turned into a zero.
 
 The AI can still misjudge an answer, which is why every mark comes with its reason.
 
@@ -95,14 +95,21 @@ npm run dev                     # http://localhost:5173
 
 The frontend's Supabase project is set in `frontend/src/supabase.js`. It must be the same project the backend uses. `backend/sql/interviews_rls.sql` holds the database access rules, with instructions at the top.
 
+## Deploying
+
+1. **Prepare the database rules.** Run steps 1 and 2 of `backend/sql/interviews_rls.sql` in Supabase. They show the current rules and add ones that let students reach their own interviews.
+2. **Deploy the frontend.** It also works with the older 2.0 backend: questions, scoring and saving work, and voice answers ask the student to type instead.
+3. **Deploy the backend.** The older frontend does not work with backend 3.0, because it sends no login.
+4. **Lock the database.** Run steps 3 to 5 of the same file. Not earlier: with an older backend, saving and loading would stop working. The file includes a check and an undo.
+
 ## Checks
 
 ```bash
 cd backend && pip install -r requirements-dev.txt && python -m pytest tests -q
-cd frontend && npm run lint && npm run build
+cd frontend && npm run lint && npm run build && npm run e2e
 ```
 
-The backend tests need no keys or network.
+The backend tests need no keys or network. `npm run e2e` runs the main journeys in a real browser and needs Playwright, see the top of `frontend/e2e/journeys.cjs`.
 
 ## Working on it with Claude Code
 

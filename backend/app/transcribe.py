@@ -14,6 +14,7 @@ import groq
 from dotenv import load_dotenv
 
 from app.llm_json import to_ai_error
+from app.words import normalize
 
 load_dotenv()
 
@@ -23,6 +24,7 @@ log = logging.getLogger("mockup.transcribe")
 client = groq.Groq(api_key=os.getenv("GROQ_API_KEY"), max_retries=0, timeout=60)
 
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
+FILLERS = "Um, so, uh, okay, like, you know, hmm"  # shows Whisper to keep them
 MAX_TERMS_CHARS = 400  # Whisper only reads the last ~224 tokens of a prompt
 
 # Content type -> file extension. Groq works out the format from the file name.
@@ -63,16 +65,27 @@ def audio_extension(content_type: str, filename: str):
 def build_prompt(terms: str) -> str:
     names = [re.sub(r"\s+", " ", t).strip() for t in (terms or "").split(",")]
     names = ", ".join(n for n in names if n)[:MAX_TERMS_CHARS]
-    return "Um, so, uh, okay, like, you know, hmm" + (f": {names}." if names else ".")
+    return FILLERS + (f": {names}." if names else ".")
 
 
-def _normalize(text: str) -> str:
-    return " ".join(re.findall(r"[^\W_]+", (text or "").lower().replace("'", "")))
+def _is_in(text: str, longer: str) -> bool:
+    return bool(text) and f" {text} " in f" {longer} "
 
 
-def _is_prompt_echo(text: str, prompt: str) -> bool:
-    words = _normalize(text)
-    return len(words.split()) >= 3 and f" {words} " in f" {_normalize(prompt)} "
+def _reads_prompt(text: str, prompt: str) -> bool:
+    """True when Whisper read our prompt back, starting with the fillers."""
+    return _is_in(normalize(FILLERS), normalize(text)) and _is_in(normalize(text), normalize(prompt))
+
+
+def _is_only_prompt(text: str, prompt: str) -> bool:
+    """The same for a whole transcript, which can also be just the fillers or just the skill names.
+    Skill names alone are often a real answer ("Python, SQL, Git."), so for those only the
+    complete list counts, and only when it is longer than 3 words."""
+    if _reads_prompt(text, prompt):
+        return True
+    said, fillers = normalize(text), normalize(FILLERS)
+    names = normalize(prompt).removeprefix(fillers).strip()
+    return (len(said.split()) >= 3 and _is_in(said, fillers)) or (len(said.split()) > 3 and said == names)
 
 
 def _get(obj, key, default=None):
@@ -80,13 +93,17 @@ def _get(obj, key, default=None):
     return default if value is None else value
 
 
-def _is_silence(segment) -> bool:
+def _is_silence(segment, prompt: str) -> bool:
     """True when Whisper itself doubts this segment is speech. Both signals are
-    needed, so quiet or accented speech is kept."""
+    needed, so quiet or accented speech is kept. One is enough for words Whisper
+    could have made up: the usual phrases, and the words of our own prompt."""
     no_speech = _get(segment, "no_speech_prob", 0.0)
     logprob = _get(segment, "avg_logprob", 0.0)
-    if _normalize(_get(segment, "text", "")) in SILENCE_PHRASES:
+    text = normalize(_get(segment, "text", ""))
+    if text in SILENCE_PHRASES:
         return no_speech > 0.3 or logprob < -1.0
+    if len(text.split()) >= 3 and _is_in(text, normalize(prompt)):
+        return no_speech > 0.3
     return no_speech > 0.6 and logprob < -0.7
 
 
@@ -97,11 +114,11 @@ def clean_transcript(result, prompt: str) -> str:
     else:
         text = " ".join(
             _get(s, "text", "").strip() for s in segments
-            if not _is_silence(s) and not _is_prompt_echo(_get(s, "text", ""), prompt)
+            if not _is_silence(s, prompt) and not _reads_prompt(_get(s, "text", ""), prompt)
         )
     text = re.sub(r"\s+", " ", text).strip()
-    sentences = [s for s in (_normalize(p) for p in re.split(r"[.!?]+", text)) if s]
-    if all(s in SILENCE_PHRASES for s in sentences) or _is_prompt_echo(text, prompt):
+    sentences = [s for s in (normalize(p) for p in re.split(r"[.!?]+", text)) if s]
+    if all(s in SILENCE_PHRASES for s in sentences) or _is_only_prompt(text, prompt):
         return ""
     return text
 

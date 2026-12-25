@@ -5,6 +5,7 @@ import { TYPE_LABELS, LEVEL_NAMES, levelFor } from '../lib/levels'
 import { markUp } from '../lib/markup'
 import { errorText, interviewTitle, overallScore, readResults, shortDate } from '../lib/results'
 import { clearSession } from '../lib/session'
+import { own, owned } from '../lib/owned'
 import { LevelChip, Spinner, TopBar } from '../components/ui'
 import { Checklist } from '../components/Checklist'
 import { LoadError } from '../components/LoadError'
@@ -14,7 +15,7 @@ import './Scorecard.css'
 
 export default function Scorecard({ user }) {
   const { id } = useParams()
-  const { state } = useLocation()
+  const state = owned(user, useLocation().state)
   const passed = state?.interview
   if (passed && (!id || String(passed.id) === id)) {
     return <Card key={id || 'new'} interview={passed} unsaved={!id && !!state.unsaved} user={user} />
@@ -41,10 +42,10 @@ function Shell({ children, actions }) {
 function LoadCard({ id, user }) {
   const [load, setLoad] = useState({ status: 'loading' })
   const fetchIt = useCallback(() => (
-    api.interview(id)
+    api.interview(user.id, id)
       .then(interview => setLoad(interview ? { status: 'ready', interview } : { status: 'missing' }))
       .catch(error => setLoad(error.status === 404 || error.status === 403 ? { status: 'missing' } : { status: 'error', error }))
-  ), [id])
+  ), [id, user.id])
   useEffect(() => { fetchIt() }, [fetchIt])
 
   if (load.status === 'ready') return <Card interview={load.interview} user={user} />
@@ -81,7 +82,7 @@ function Card({ interview, unsaved, user }) {
   const facts = [TYPE_LABELS[type], LEVEL_NAMES[difficulty], shortDate(interview.created_at)].filter(Boolean).join(' · ')
 
   const retrySame = () => navigate('/interview', {
-    state: { questions, jd, type, difficulty, role_name, jd_profile: { must_have_skills: session.must_have_skills || [] } },
+    state: own(user, { questions, jd, type, difficulty, role_name, jd_profile: { must_have_skills: session.must_have_skills || [] } }),
   })
   const goTo = (i) => {
     const el = document.getElementById(`question-${i + 1}`)
@@ -131,11 +132,11 @@ function Card({ interview, unsaved, user }) {
       <div className="sc-actions no-print">
         {/* starting another interview would replace answers that aren't saved yet */}
         {!unsaved && questions?.length > 0 && <button className="btn btn-primary" onClick={retrySame}>Retry same questions</button>}
-        {!unsaved && <Link className="btn btn-outline" to="/setup" state={{ prefill: { jd, type, difficulty, role_name } }}>New questions</Link>}
+        {!unsaved && <Link className="btn btn-outline" to="/setup" state={own(user, { prefill: { jd, type, difficulty, role_name } })}>New questions</Link>}
         <button className="btn btn-quiet" onClick={() => window.print()}>Print or save as PDF</button>
       </div>
 
-      <Coaching interview={interview} results={results} saved={session.summary} />
+      <Coaching user={user} interview={interview} results={results} saved={session.summary} />
       <Skills results={results} mustHave={session.must_have_skills} />
 
       <section aria-labelledby="sc-questions">
@@ -172,10 +173,9 @@ function Unsaved({ interview, user }) {
     setError('')
     try {
       const { id: _id, created_at: _created, ...row } = interview // the server sets both
-      const { id } = await api.saveInterview(row)
-      if (!id) throw new Error('The server did not return an id')
+      const id = await api.saveInterview(user.id, row)
       clearSession(user.id)
-      navigate(`/scorecard/${id}`, { replace: true, state: { interview: { ...interview, id } } })
+      navigate(`/scorecard/${id}`, { replace: true, state: own(user, { interview: { ...interview, id } }) })
     } catch (e) {
       setError(errorText(e, 'It still didn’t save. Please try again.'))
       setBusy(false)
@@ -196,7 +196,7 @@ function Unsaved({ interview, user }) {
   )
 }
 
-function Coaching({ interview, results, saved }) {
+function Coaching({ user, interview, results, saved }) {
   const [summary, setSummary] = useState(saved || null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -208,7 +208,7 @@ function Coaching({ interview, results, saved }) {
     setBusy(true)
     setError('')
     try {
-      setSummary(await api.summary({
+      setSummary(await api.summary(user.id, {
         results: scored,
         role_name: interview.role_name || 'this role',
         difficulty: interview.difficulty || 'fresher',

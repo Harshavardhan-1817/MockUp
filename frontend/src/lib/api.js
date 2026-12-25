@@ -2,11 +2,18 @@ import axios from 'axios'
 import API_BASE from '../config'
 import { supabase } from '../supabase'
 
-// One place for every backend call. Each one carries the student's login.
-async function authHeaders() {
-  const { data } = await supabase.auth.getSession()
-  const token = data?.session?.access_token
-  return token ? { Authorization: `Bearer ${token}` } : {}
+const NO_CONNECTION = "We can't reach the server. Check your connection and try again."
+const LOGIN_EXPIRED = 'Your login expired. Please sign in again.'
+
+export const isOffline = () => navigator.onLine === false
+
+/** The login of `owner`, checked right before sending: someone else may have signed in since the work started. */
+async function authHeaders(owner) {
+  const { data, error } = await supabase.auth.getSession()
+  const session = data?.session
+  if (!session && error?.name === 'AuthRetryableFetchError') throw new ApiError(NO_CONNECTION, 0)
+  if (!session || session.user?.id !== owner) throw new ApiError(LOGIN_EXPIRED, 401)
+  return { Authorization: `Bearer ${session.access_token}` }
 }
 
 /** Error with a message that is safe to show, plus status and retryAfter (seconds). */
@@ -20,37 +27,55 @@ export class ApiError extends Error {
 }
 
 function toApiError(e) {
+  if (e instanceof ApiError) return e
   const status = e.response?.status || 0
   const detail = e.response?.data?.detail
   const retryAfter = Number(e.response?.headers?.['retry-after']) || null
-  if (status === 401) return new ApiError('Your login expired. Please sign in again.', 401)
+  if (status === 401) return new ApiError(LOGIN_EXPIRED, 401)
   if (typeof detail === 'string' && status !== 500) return new ApiError(detail, status, retryAfter)
-  if (!status) return new ApiError("We can't reach the server. Check your connection and try again.", 0)
+  if (!status) return new ApiError(isOffline() ? "You're offline. Reconnect and try again." : NO_CONNECTION, 0)
   return new ApiError('Something went wrong on our side. Please try again.', status, retryAfter)
 }
 
-async function request(config) {
+async function request(owner, config) {
   try {
-    const res = await axios({ baseURL: API_BASE, timeout: 90000, ...config, headers: { ...config.headers, ...(await authHeaders()) } })
+    const login = await authHeaders(owner)
+    const res = await axios({ baseURL: API_BASE, timeout: 90000, ...config, headers: { ...config.headers, ...login } })
     return res.data
   } catch (e) {
     throw toApiError(e)
   }
 }
 
+// One place for every backend call. `owner` is the id of the student the data belongs to.
 export const api = {
   /** The free server sleeps when idle; call this early so it is awake when needed. */
   wake: () => axios.get(`${API_BASE}/`, { timeout: 90000 }).then(() => true).catch(() => false),
-  generateQuestions: (body) => request({ method: 'post', url: '/questions/generate', data: body }),
-  transcribe: (blob, { filename, terms = '' }) => {
+  generateQuestions: (owner, body) => request(owner, { method: 'post', url: '/questions/generate', data: body }),
+  transcribe: (owner, blob, { filename, terms = '' }) => {
     const form = new FormData()
     form.append('audio', blob, filename)
     form.append('terms', terms)
-    return request({ method: 'post', url: '/transcribe', data: form })
+    return request(owner, { method: 'post', url: '/transcribe', data: form }).catch(e => {
+      // Backend 2.0 has no voice.
+      if (e.status === 404 || e.status === 405) throw new ApiError("Voice isn't ready on the server yet. Type your answer for now.", e.status)
+      throw e
+    })
   },
-  evaluate: (body) => request({ method: 'post', url: '/evaluate', data: body }),
-  summary: (body) => request({ method: 'post', url: '/evaluate/summary', data: body }),
-  saveInterview: (body) => request({ method: 'post', url: '/interview/save', data: body }),
-  history: (userId) => request({ url: `/interview/history/${userId}` }).then(d => d.history || []),
-  interview: (id) => request({ url: `/interview/${id}` }).then(d => d.interview),
+  evaluate: (owner, body) => request(owner, { method: 'post', url: '/evaluate', data: body }),
+  summary: (owner, body) => request(owner, { method: 'post', url: '/evaluate/summary', data: body }),
+  /** Gives the id of the saved interview. */
+  saveInterview: (owner, body) => request(owner, { method: 'post', url: '/interview/save', data: body }).then(d => {
+    const id = d?.id ?? d?.data?.[0]?.id // backend 2.0 sends the saved rows
+    if (!id) throw new ApiError('The server did not confirm the save.')
+    return id
+  }),
+  history: (owner) => request(owner, { url: `/interview/history/${owner}` }).then(d => d.history || []),
+  interview: (owner, id) => request(owner, { url: `/interview/${id}` }).then(d => d.interview).catch(async (e) => {
+    if (e.status !== 404) throw e
+    // Backend 2.0 cannot open a single interview, so look in the list before giving up.
+    const found = (await api.history(owner)).find(row => String(row.id) === String(id))
+    if (!found) throw e
+    return found
+  }),
 }

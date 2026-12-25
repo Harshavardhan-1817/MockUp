@@ -6,8 +6,8 @@ How a score is made:
 2. Each question type has a fixed rubric: a checklist of items, each with a
    written description of "missing", "partial" and "present".
 3. The LLM marks every item 0/1/2 and must quote the student's own words as
-   evidence. The quote is checked against the transcript; a mark whose quote
-   is not really in the answer is lowered by one step.
+   evidence. The quote is looked up in the transcript and replaced by the exact
+   words found there; a mark whose quote is not in the answer is lowered by one step.
 4. The score (0-10) is computed in Python from the marks and item weights.
    Delivery (pace, filler words, length) is reported separately and does NOT
    change the score.
@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 from langchain_groq import ChatGroq
 
 from app.llm_json import invoke_json
+from app.words import normalize, raw_words, words
 
 load_dotenv()
 
@@ -151,25 +152,95 @@ CORE_FILLERS = re.compile(r"\b(um+|uh+|uhm+|erm+|hmm+|you know|i mean)\b", re.IG
 SOFT_FILLERS = re.compile(r"\b(basically|literally|actually|like|so yeah)\b", re.IGNORECASE)
 
 
-def _normalize(text: str) -> str:
-    text = text.lower().replace("’", "'")
-    text = re.sub(r"[^a-z0-9%' ]+", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
+# Words that turn a sentence around. They may never differ between a quote and the answer.
+NEGATIONS = {
+    "not", "no", "never", "none", "nothing", "nobody", "nowhere", "neither", "nor", "without",
+    "hardly", "barely", "rarely", "almost", "unable", "failed", "नहीं", "नही", "न", "ना", "मत", "nahi", "nahin",
+}
+HESITATION = re.compile(r"um+|uh+|uhm+|erm+|hm+")
+MIN_QUOTE_WORDS = 3
+MIN_QUOTE_WORDS_CLOSING = 2
+WORDS_PER_SLIP = 7  # a quote may have one small difference per this many words
+MAX_SLIPS = 3
 
 
-def quote_in_answer(quote: str, answer: str) -> bool:
-    """True if the quote (allowing small transcription differences) is in the answer."""
-    q, a = _normalize(quote), _normalize(answer)
-    if not q:
+def _is_fixed(key: str) -> bool:
+    return key in NEGATIONS or any(c.isdigit() for c in key)
+
+
+def _near(a: str, b: str) -> bool:
+    """The same word apart from one letter, such as "project" and "projects"."""
+    if min(len(a), len(b)) < 4 or abs(len(a) - len(b)) > 1:
         return False
-    if q in a:
-        return True
-    q_tokens = q.split()
-    if len(q_tokens) < 3:
-        return False
-    a_tokens = set(a.split())
-    overlap = sum(1 for t in q_tokens if t in a_tokens) / len(q_tokens)
-    return overlap >= 0.85
+    i = 0
+    while i < min(len(a), len(b)) and a[i] == b[i]:
+        i += 1
+    return a[i + 1:] == b[i + 1:] or a[i:] == b[i + 1:] or a[i + 1:] == b[i:]
+
+
+def _match_end(q: list, a: list, i: int, j: int, slips: int, last: str = ""):
+    """Index in a just after the quote, when q[i:] matches a[j:] in order with at most `slips` differences."""
+    while i < len(q) and j < len(a) and q[i] == a[j]:
+        i, j, last = i + 1, j + 1, ""
+    if i == len(q):
+        return j
+    if j < len(a) and not _is_fixed(q[i]) and not _is_fixed(a[j]):
+        # "java script" and "JavaScript" are the same words
+        for n, m in ((2, 1), (1, 2)):
+            if "".join(q[i:i + n]) == "".join(a[j:j + m]) and i + n <= len(q) and j + m <= len(a):
+                return _match_end(q, a, i + n, j + m, slips)
+    if not slips:
+        return None
+    end = None
+    if j < len(a) and not _is_fixed(q[i]) and not _is_fixed(a[j]) and _near(q[i], a[j]):
+        end = _match_end(q, a, i + 1, j + 1, slips - 1)
+    # Leaving out a word right next to an added one would be a different word in its place.
+    if end is None and j < len(a) and last != "added" and not _is_fixed(a[j]):
+        end = _match_end(q, a, i, j + 1, slips - 1, "left out")
+    # The first and last word of a quote have to be there, or a changed word could hide at the edge.
+    if end is None and last != "left out" and 0 < i < len(q) - 1 and not _is_fixed(q[i]):
+        end = _match_end(q, a, i + 1, j, slips - 1, "added")
+    return end
+
+
+def _find(quote: str, a: list, min_words: int, start: int = 0):
+    """(first, last) index of the quote in the answer's words, or None."""
+    q = [w.key for w in words(quote) if not HESITATION.fullmatch(w.key)]
+    if not q or len(q) < min(min_words, len(a)):
+        return None
+    keys = [w.key for w in a]
+    for slips in range(min(len(q) // WORDS_PER_SLIP, MAX_SLIPS) + 1):  # the closest match first
+        for j in range(start, len(keys)):
+            end = _match_end(q, keys, 0, j, slips)
+            if end is not None and end > j:
+                return j, end - 1
+    return None
+
+
+def find_quote(quote: str, answer: str, min_words: int = MIN_QUOTE_WORDS) -> str:
+    """The student's own words that the quote points at, copied from the answer; "" if they did not say it.
+
+    The words must be there in order. Only tiny copying slips are allowed, and never
+    in a number or a word like "not".
+    """
+    a = [w for w in words(answer) if not HESITATION.fullmatch(w.key)]
+    found = _find(quote, a, min_words)
+    parts = [p for p in re.split(r"\.{3,}|…", quote) if words(p)]
+    if not found and len(parts) > 1:  # "I built ... with Flask": show everything in between too
+        spots, start = [], 0
+        for part in parts:
+            spot = _find(part, a, MIN_QUOTE_WORDS, start)
+            if not spot:
+                return ""
+            spots.append(spot)
+            start = spot[1] + 1
+        found = spots[0][0], spots[-1][1]
+    if not found:
+        return ""
+    first, last = found
+    if first and a[first - 1].key in NEGATIONS:
+        first -= 1  # quoting "fixed the bug" out of "never fixed the bug" would be false
+    return answer[a[first].start:a[last].end]
 
 
 def delivery_stats(answer: str, duration_sec, q_type: str, typed: bool) -> dict:
@@ -238,7 +309,7 @@ def _as_data(text: str) -> str:
 
 def is_unanswered(answer: str, q_type: str) -> bool:
     minimum = MIN_WORDS_CLOSING if q_type == "closing" else MIN_WORDS
-    return _normalize(answer) in NO_ANSWER_TEXTS or len(answer.split()) < minimum
+    return normalize(answer) in NO_ANSWER_TEXTS or len(answer.split()) < minimum
 
 
 def score_from_marks(rubric, marks: dict) -> float:
@@ -247,36 +318,40 @@ def score_from_marks(rubric, marks: dict) -> float:
     return round(earned / total_weight * 10, 1)
 
 
-NUMBER = re.compile(r"(?<![\w\[])\d[\d,.]*\s?%?")
 CAMEL = re.compile(r"\b[A-Z][a-z]+[A-Z]\w*\b")
+# Short names students say for a product, where the full name is not an invention.
+SHORT_NAMES = {"postgresql": {"postgres", "postgre"}, "javascript": {"js"}, "typescript": {"ts"}}
+
+
+def _was_said(name: str, said: list) -> bool:
+    """True when the student said this name, also as "java script", "postgres" or "mongo"."""
+    names = {name, name.removesuffix("s")}
+    for i in range(len(said)):
+        if any("".join(said[i:i + n]) in names for n in range(1, 5)):
+            return True
+    short = {name[:-2]} if name.endswith(("db", "js")) and len(name) >= 6 else set()
+    return any(w in short | SHORT_NAMES.get(name, set()) for w in said)
 
 
 def remove_invented_facts(improved: str, answer: str) -> str:
     """Replace numbers and made-up product names that the student never said
     with [brackets] for the student to fill in. Text already in brackets is kept."""
-    if not improved:
-        return improved
     improved = improved.replace("**", "").replace("__", "")
-    said = _normalize(answer)
-    said_numbers = set(re.findall(r"\d+(?:\.\d+)?", said))
+    said = [w.key for w in raw_words(answer)]
+    said_numbers = {w.key for w in words(answer)}
+
+    def fix_name(m):
+        return m.group(0) if _was_said(m.group(0).lower(), said) else "[your project name]"
 
     parts = re.split(r"(\[[^\]]*\])", improved)  # keep bracketed parts as they are
     for i, part in enumerate(parts):
         if part.startswith("["):
             continue
-
-        def fix_number(m):
-            digits = re.findall(r"\d+(?:\.\d+)?", m.group(0).replace(",", ""))
-            if digits and all(d in said_numbers for d in digits):
-                return m.group(0)
-            return "[your number]" + (" " if m.group(0).endswith(" ") else "")
-
-        def fix_name(m):
-            return m.group(0) if m.group(0).lower() in said else "[your project name]"
-
-        part = NUMBER.sub(fix_number, part)
-        part = CAMEL.sub(fix_name, part)
-        parts[i] = part
+        for w in reversed(words(part)):
+            if part[w.start].isdigit() and w.key not in said_numbers:
+                rest = re.sub(r"^\s?%", "", part[w.end:])
+                part = part[:w.start] + "[your number]" + rest
+        parts[i] = CAMEL.sub(fix_name, part)
     return "".join(parts)
 
 
@@ -391,14 +466,19 @@ Return ONLY valid JSON:
     data = _invoke_json(prompt, check_items)
     items = data["items"]
 
+    min_words = MIN_QUOTE_WORDS_CLOSING if q_type == "closing" else MIN_QUOTE_WORDS
+
+    def own_words(item) -> str:
+        return find_quote(str(item.get("quote") or ""), answer, min_words)
+
     marks = {}
     rubric_out = []
     for item_id, label, weight, *_ in rubric:
         raw = items[item_id]
         mark = max(0, min(2, int(raw["mark"])))
         evidence = str(raw.get("evidence") or "").strip()
-        verified = bool(evidence) and quote_in_answer(evidence, answer)
-        if mark > 0 and not verified:
+        said = find_quote(evidence, answer, min_words)
+        if mark > 0 and not said:
             mark -= 1  # credit must be backed by the candidate's own words
             if not evidence:
                 mark = 0
@@ -409,26 +489,23 @@ Return ONLY valid JSON:
             "weight": weight,
             "mark": mark,
             "status": ["missing", "partial", "present"][mark],
-            "evidence": evidence if verified else "",
+            "evidence": said,
             "note": str(raw.get("note") or ""),
-            "verified": verified,
+            "verified": bool(said),
         })
 
     score = score_from_marks(rubric, marks)
 
     strengths = [
-        {"quote": str(s.get("quote") or ""), "why": str(s.get("why") or "")}
+        {"quote": own_words(s), "why": str(s.get("why") or "")}
         for s in (data.get("strengths") or [])
-        if isinstance(s, dict) and s.get("quote") and quote_in_answer(str(s["quote"]), answer)
+        if isinstance(s, dict) and own_words(s)
     ][:2]
-    fixes = []
-    for f in (data.get("fixes") or [])[:2]:
-        if not isinstance(f, dict):
-            continue
-        quote = str(f.get("quote") or "")
-        if quote and not quote_in_answer(quote, answer):
-            quote = ""
-        fixes.append({"quote": quote, "issue": str(f.get("issue") or ""), "fix": str(f.get("fix") or "")})
+    fixes = [
+        {"quote": own_words(f), "issue": str(f.get("issue") or ""), "fix": str(f.get("fix") or "")}
+        for f in (data.get("fixes") or [])[:2]
+        if isinstance(f, dict)
+    ]
 
     return {
         "status": "answered",
@@ -471,23 +548,26 @@ def summarize_session(results: list, role: str, difficulty: str) -> dict:
             "next_session": "Try a 3-question practice session and answer every question, even briefly.",
         }
 
+    def dicts(value) -> list:  # results come back from the browser and can be incomplete
+        return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
     # Rubric items that were weak most often across answered questions.
     weak = {}
     for r in answered:
-        for item in r.get("rubric", []):
-            if item["mark"] < 2:
-                weak[item["label"]] = weak.get(item["label"], 0) + (2 - item["mark"])
+        for item in dicts(r.get("rubric")):
+            if item.get("label") and item.get("mark") in (0, 1):  # no mark is not a 0
+                weak[str(item["label"])] = weak.get(str(item["label"]), 0) + (2 - item["mark"])
     weak_sorted = sorted(weak.items(), key=lambda x: -x[1])[:4]
 
     compact = [
         {
-            "question": r.get("question", "")[:200],
+            "question": str(r.get("question") or "")[:200],
             "type": r.get("question_type"),
             "skill": r.get("skill"),
             "score": r.get("final_score"),
-            "rubric": {i["label"]: i["status"] for i in r.get("rubric", [])},
-            "fixes": [f.get("issue") for f in r.get("fixes", [])],
-            "strengths": [s.get("why") for s in r.get("strengths", [])],
+            "rubric": {str(i.get("label")): i.get("status") for i in dicts(r.get("rubric")) if i.get("status")},
+            "fixes": [f.get("issue") for f in dicts(r.get("fixes"))],
+            "strengths": [s.get("why") for s in dicts(r.get("strengths"))],
         }
         for r in answered
     ]

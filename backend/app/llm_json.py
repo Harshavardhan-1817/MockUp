@@ -13,12 +13,11 @@ import math
 import re
 
 import groq
+import httpx
 
 log = logging.getLogger("mockup.ai")
 
 DEFAULT_RETRY_AFTER = {429: 60, 503: 10}
-# Trying again straight away cannot help with these.
-NO_RETRY_STATUSES = {401, 403, 404, 413, 429}
 
 
 class AIError(Exception):
@@ -64,7 +63,11 @@ def parse_json(text: str) -> dict:
 
 
 def invoke_json(llm, prompt: str, attempts: int = 3, label: str = "LLM", check=None) -> dict:
-    """check(data) may raise ValueError when the JSON is not usable, to try again."""
+    """check(data) may raise an exception when the JSON is not usable, to try again.
+
+    Only an unusable reply is worth a second call. When Groq is down or its limit is
+    reached, the browser decides when to try again: retrying here too would multiply.
+    """
     last = None
     json_llm = llm.bind(response_format={"type": "json_object"})
     for i in range(attempts):
@@ -81,6 +84,7 @@ def invoke_json(llm, prompt: str, attempts: int = 3, label: str = "LLM", check=N
             log.warning("%s attempt %d failed: %s: %s", label, i + 1, type(e).__name__, e)
             if raw:
                 log.warning("%s raw output (first 500 chars): %r", label, raw[:500])
-            if isinstance(e, groq.APITimeoutError) or getattr(e, "status_code", None) in NO_RETRY_STATUSES:
+            # Groq reports a reply that was not valid JSON as a 400.
+            if isinstance(e, (groq.APIError, httpx.HTTPError)) and getattr(e, "status_code", None) != 400:
                 break
     raise to_ai_error(last) from last

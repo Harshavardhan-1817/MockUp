@@ -1,4 +1,5 @@
-import { api } from './api'
+import { api, isOffline } from './api'
+import { MAX_CHARS } from './limits'
 import { averageScore } from './levels'
 
 // The interview in progress. It lives in localStorage so a refresh, a crash or
@@ -7,6 +8,7 @@ import { averageScore } from './levels'
 
 const VERSION = 1
 const MAX_TRIES = 3
+const MAX_TRIES_UNREACHABLE = 5 // about half a minute
 const LONGEST_WAIT = 90 // seconds; a longer Retry-After is shown as "couldn't score" instead
 const SUMMARY_WAIT = 20000
 const ANSWER_STATES = ['pending', 'scored', 'failed']
@@ -14,6 +16,7 @@ const ANSWER_STATES = ['pending', 'scored', 'failed']
 const keyFor = (userId) => `mockup:interview:${userId}`
 const memory = new Map() // used when localStorage is full or blocked
 const rooms = new Map()
+const newId = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` // randomUUID needs https
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
 /** Rebuilds a safe session from stored data, or null when it cannot be used. */
@@ -30,6 +33,7 @@ function clean(raw) {
   }
   return {
     ...raw,
+    client_id: raw.client_id || newId(),
     jd: raw.jd || '',
     type: raw.type || 'mixed',
     difficulty: raw.difficulty || 'fresher',
@@ -82,7 +86,8 @@ export function questionType(question, interviewType) {
   return interviewType === 'technical' ? 'technical' : 'behavioral'
 }
 
-const EMPTY = { session: null, active: null, waiting: false, needLogin: false, elsewhere: false, finish: 'idle', finishError: '', interview: null, offer: null }
+// waiting: '', 'busy' or 'unreachable' = trying again soon. offline = paused until the connection is back.
+const EMPTY = { session: null, active: null, waiting: '', offline: false, needLogin: false, elsewhere: false, finish: 'idle', finishError: '', interview: null, offer: null }
 
 /** One per student and tab. It outlives the page component, so scoring carries on while they look at another page. */
 class Room {
@@ -110,8 +115,9 @@ class Room {
     this.state = EMPTY
     this.save({
       version: VERSION, startedAt: Date.now(), launchKey,
+      client_id: newId(), // lets the server recognise a repeated save
       questions: questions.map(q => (typeof q === 'string' ? { question: q } : q)), // the oldest interviews stored plain text
-      jd: jd || '', type: type || 'mixed', difficulty: difficulty || 'fresher', role_name, jd_profile,
+      jd: (jd || '').slice(0, MAX_CHARS), type: type || 'mixed', difficulty: difficulty || 'fresher', role_name, jd_profile,
       currentQ: 0, draft: '', draftDuration: null, answers: [],
     })
   }
@@ -122,9 +128,22 @@ class Room {
   resume = () => {
     if (!this.state.session) return
     const finish = ['failed', 'nothing'].includes(this.state.finish) ? 'idle' : this.state.finish
-    this.set({ needLogin: false, finish })
+    this.set({ needLogin: false, offline: false, finish })
     this.save(this.state.session)
     this.score()
+  }
+
+  /** The connection came back: carry on with whatever it interrupted. */
+  reconnect() {
+    const { session: s, finish, elsewhere, needLogin } = this.state
+    if (!s || elsewhere || needLogin) return
+    this.set({ offline: false })
+    if (s.answers.some(a => a.state === 'failed' && a.unreachable)) {
+      this.save({ ...s, answers: s.answers.map(a => (a.state === 'failed' && a.unreachable ? { ...a, state: 'pending', error: '' } : a)) })
+    }
+    this.score()
+    // Only when the student is on the page, so results never open or move behind their back.
+    if (finish === 'failed' && this.saveUnreachable && this.listeners.size) this.finish(true)
   }
 
   takeOver = () => {
@@ -144,9 +163,9 @@ class Room {
       draft: '',
       draftDuration: null,
       currentQ: index + 1,
-      answers: [...s.answers, { index, text: text.trim(), duration, typed, state: 'pending', result: null }],
+      answers: [...s.answers, { index, text: text.trim().slice(0, MAX_CHARS), duration, typed, state: 'pending', result: null }],
     })
-    this.set({ needLogin: false }) // signing in from another tab may have fixed it
+    this.set({ needLogin: false, offline: false }) // signing in from another tab may have fixed it
     this.score()
     return true
   }
@@ -156,7 +175,7 @@ class Room {
   retry = (index) => {
     const s = this.state.session
     if (!s) return
-    this.set({ needLogin: false, finish: 'idle', finishError: '' })
+    this.set({ needLogin: false, offline: false, finish: 'idle', finishError: '' })
     this.save({ ...s, answers: s.answers.map(a => (a.state === 'failed' && (index === undefined || a.index === index) ? { ...a, state: 'pending', error: '' } : a)) })
     this.score()
   }
@@ -164,7 +183,7 @@ class Room {
   setAnswer(startedAt, index, patch) {
     if (!this.isCurrent(startedAt)) return
     const s = this.state.session
-    this.save({ ...s, summary: null, answers: s.answers.map(a => (a.index === index ? { ...a, ...patch } : a)) })
+    this.save({ ...s, summary: null, summaryDone: false, answers: s.answers.map(a => (a.index === index ? { ...a, ...patch } : a)) })
   }
 
   async score() {
@@ -173,14 +192,14 @@ class Room {
     try {
       for (;;) {
         const s = this.state.session
-        const next = !this.state.elsewhere && !this.state.needLogin && s?.answers.find(a => a.state === 'pending')
+        const next = !this.state.elsewhere && !this.state.needLogin && !this.state.offline && s?.answers.find(a => a.state === 'pending')
         if (!next) break
-        this.set({ active: next.index, waiting: false })
+        this.set({ active: next.index, waiting: '' })
         await this.scoreOne(s, next)
       }
     } finally {
       this.running = false
-      this.set({ active: null, waiting: false })
+      this.set({ active: null, waiting: '' })
     }
   }
 
@@ -189,7 +208,7 @@ class Room {
     const question_type = questionType(q, s.type)
     for (let attempt = 1; this.isCurrent(s.startedAt); attempt++) {
       try {
-        const data = await api.evaluate({
+        const data = await api.evaluate(this.userId, {
           question: q.question,
           answer: answer.text,
           job_description: s.jd,
@@ -209,14 +228,15 @@ class Room {
         return
       } catch (e) {
         if (e.status === 401) { this.set({ needLogin: true }); return }
+        if (!e.status && isOffline()) { this.set({ offline: true }); return } // not a try: nothing was sent
         const temporary = !e.status || e.status === 429 || e.status >= 500
-        if (!temporary || attempt >= MAX_TRIES || e.retryAfter > LONGEST_WAIT) {
-          this.setAnswer(s.startedAt, answer.index, { state: 'failed', error: e.message })
+        if (!temporary || attempt >= (e.status ? MAX_TRIES : MAX_TRIES_UNREACHABLE) || e.retryAfter > LONGEST_WAIT) {
+          this.setAnswer(s.startedAt, answer.index, { state: 'failed', error: e.message, unreachable: !e.status })
           return
         }
-        if (this.isCurrent(s.startedAt)) this.set({ waiting: true })
+        if (this.isCurrent(s.startedAt)) this.set({ waiting: e.status ? 'busy' : 'unreachable' })
         await sleep(Math.max((e.retryAfter || 0) * 1000, 2000 * 2 ** (attempt - 1)))
-        if (this.isCurrent(s.startedAt)) this.set({ waiting: false })
+        if (this.isCurrent(s.startedAt)) this.set({ waiting: '' })
       }
     }
   }
@@ -242,26 +262,32 @@ class Room {
 
     const role_name = s.role_name || 'Interview session'
     this.set({ finish: 'summary', finishError: '' })
-    const summary = s.summary || await Promise.race([
-      api.summary({ results, role_name, difficulty: s.difficulty }).catch(() => null),
-      sleep(SUMMARY_WAIT).then(() => null),
-    ])
-    if (!this.isCurrent(s.startedAt)) return
-    this.save({ ...this.state.session, summary })
+    let { summary = null, summaryDone = false } = s
+    if (!summaryDone) {
+      // Asked for once. Saving again must not wait for it a second time, and the scorecard can write a missing one.
+      const answer = (value) => ({ summary: value, summaryDone: true })
+      ;({ summary, summaryDone } = await Promise.race([
+        api.summary(this.userId, { results, role_name, difficulty: s.difficulty })
+          .then(answer, e => ({ summary: null, summaryDone: !!e.status && e.status !== 401 })),
+        sleep(SUMMARY_WAIT).then(() => answer(null)),
+      ]))
+      if (!this.isCurrent(s.startedAt)) return
+      this.save({ ...this.state.session, summary, summaryDone })
+    }
 
-    results[0] = { ...results[0], session: { summary, must_have_skills: s.jd_profile?.must_have_skills || [] } }
+    results[0] = { ...results[0], session: { client_id: s.client_id, summary, must_have_skills: s.jd_profile?.must_have_skills || [] } }
     const row = { role_name, job_description: s.jd, interview_type: s.type, difficulty: s.difficulty, questions: s.questions, results, overall_score }
     this.set({ finish: 'saving', interview: { ...row, created_at: new Date().toISOString() } })
     try {
-      const { id } = await api.saveInterview(row)
-      if (!id) throw new Error('The server did not confirm the save.')
+      const id = await api.saveInterview(this.userId, row)
       const interview = { ...this.state.interview, id }
       if (this.isCurrent(s.startedAt)) {
         clearSession(this.userId)
         this.set({ finish: 'saved', interview })
       }
     } catch (e) {
-      if (this.isCurrent(s.startedAt)) this.set({ finish: 'failed', finishError: e.message || 'The server did not confirm the save.', needLogin: e.status === 401 })
+      this.saveUnreachable = !e.status
+      if (this.isCurrent(s.startedAt)) this.set({ finish: 'failed', offline: !e.status && isOffline(), finishError: e.message, needLogin: e.status === 401 })
     }
   }
 }
@@ -292,6 +318,7 @@ export function openRoom(userId, launch, key) {
 
 // Two tabs writing the same interview would overwrite each other, so the older one steps back.
 if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => rooms.forEach(room => room.reconnect()))
   window.addEventListener('storage', (e) => {
     for (const [userId, room] of rooms) {
       if (e.key === keyFor(userId) && room.state.session) room.set({ elsewhere: true })

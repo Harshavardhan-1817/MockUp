@@ -1,41 +1,47 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Link, useBlocker, useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from '../supabase'
 import { api } from '../lib/api'
 import { TYPE_LABELS } from '../lib/levels'
+import { MAX_CHARS, limitNote } from '../lib/limits'
+import { own, owned } from '../lib/owned'
 import { getPref, openRoom, questionType, setPref } from '../lib/session'
 import { canRecord, micError, openMic, record } from '../lib/recorder'
 import { canSpeak, speak } from '../lib/voice'
 import { Logo, Spinner } from '../components/ui'
 import './InterviewRoom.css'
 
-// Seconds allowed per answer, by question type.
+// Seconds allowed per spoken answer, by question type. Typing has no limit: it is much slower than speaking.
 const ANSWER_SECONDS = { intro: 90, behavioral: 120, technical: 180, closing: 60 }
 const THINK_SECONDS = 30
-const MIN_WORDS = 8 // the backend counts anything shorter as not answered
+const minWords = (type) => (type === 'closing' ? 3 : 8) // the backend counts anything shorter as not answered
 
 const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 const countWords = (text) => (text.trim() ? text.trim().split(/\s+/).length : 0)
 
 export default function InterviewRoom({ user }) {
-  const { state: launch, key } = useLocation()
+  const { state, key } = useLocation()
+  const launch = owned(user, state)
   const navigate = useNavigate()
   const [room] = useState(() => openRoom(user.id, launch, key))
-  const { session, active, waiting, needLogin, elsewhere, finish, finishError, interview, offer } = useSyncExternalStore(room.subscribe, room.getState)
+  const { session, active, waiting, offline, needLogin, elsewhere, finish, finishError, interview, offer } = useSyncExternalStore(room.subscribe, room.getState)
   // Arriving without questions means a refresh or the Resume button.
   const [resumedAt] = useState(() => (launch?.questions ? null : session?.currentQ))
   const [unsaved, setUnsaved] = useState(false)
+  // Asks before every way out inside the app: links, the back button and the phone's back gesture.
+  const blocker = useBlocker(unsaved)
+  const [signingIn, setSigningIn] = useState(false)
   const [micProblem, setMicProblem] = useState('')
 
   useEffect(() => {
     // Drop the questions from the browser history, so a refresh resumes instead of starting over.
-    if (launch?.questions) navigate('/interview', { replace: true, state: null })
+    if (state) navigate('/interview', { replace: true, state: null })
     room.resume()
-  }, [room, launch, navigate])
+  }, [room, state, navigate])
 
   useEffect(() => {
-    if (finish === 'saved') navigate(`/scorecard/${interview.id}`, { replace: true, state: { interview } })
-  }, [finish, interview, navigate])
+    if (finish === 'saved') navigate(`/scorecard/${interview.id}`, { replace: true, state: own(user, { interview }) })
+  }, [finish, interview, navigate, user])
 
   useEffect(() => {
     if (!unsaved) return
@@ -43,6 +49,9 @@ export default function InterviewRoom({ user }) {
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [unsaved])
+
+  // The answer was handed over while the question was on screen: nothing left to lose.
+  useEffect(() => { if (!unsaved && blocker.state === 'blocked') blocker.reset() }, [unsaved, blocker])
 
   if (finish === 'saved') return <div className="rm rm-center"><Spinner label="Opening your scorecard" /></div>
 
@@ -85,18 +94,18 @@ export default function InterviewRoom({ user }) {
   const total = session.questions.length
   const scored = session.answers.filter(a => a.state === 'scored').length
   const done = session.currentQ >= total
-  const confirmLeave = (e) => {
-    if (unsaved && !window.confirm('This answer has not been saved yet. Leave anyway?')) e.preventDefault()
-  }
+  const leaving = unsaved && (blocker.state === 'blocked' ? { stay: blocker.reset, go: blocker.proceed }
+    : signingIn && { stay: () => setSigningIn(false), go: signInAgain })
 
   return (
     <div className="rm">
       <header className="rm-top">
-        <span onClickCapture={confirmLeave}><Logo to="/dashboard" /></span>
+        <Logo to="/dashboard" />
         {session.role_name && <span className="rm-role">{session.role_name}</span>}
         {!!session.answers.length && !done && <span className="rm-scored">{scored} of {session.answers.length} scored</span>}
-        <Link className="btn rm-quiet" to="/dashboard" onClick={confirmLeave}>Leave</Link>
+        <Link className="btn rm-quiet" to="/dashboard">Leave</Link>
       </header>
+      {leaving && <LeaveDialog onStay={leaving.stay} onLeave={leaving.go} />}
       <ol className="rm-progress" aria-hidden="true">
         {session.questions.map((_, i) => <li key={i} className={i < session.currentQ ? 'is-done' : i === session.currentQ ? 'is-now' : ''} />)}
       </ol>
@@ -104,12 +113,12 @@ export default function InterviewRoom({ user }) {
       {needLogin && (
         <div className="rm-banner" role="alert">
           <span>Your login expired. Your answers are saved on this device. Sign in again to get them scored.</span>
-          <button className="btn rm-secondary" onClick={(e) => { confirmLeave(e); if (!e.defaultPrevented) supabase.auth.signOut({ scope: 'local' }) }}>Sign in again</button>
+          <button className="btn rm-secondary" onClick={() => (unsaved ? setSigningIn(true) : signInAgain())}>Sign in again</button>
         </div>
       )}
 
       {done ? (
-        <Finish room={room} session={session} active={active} waiting={waiting} needLogin={needLogin} finish={finish} finishError={finishError} interview={interview} />
+        <Finish user={user} room={room} session={session} active={active} waiting={waiting} offline={offline} needLogin={needLogin} finish={finish} finishError={finishError} interview={interview} />
       ) : (
         <main className="rm-main">
           <Stage
@@ -117,7 +126,7 @@ export default function InterviewRoom({ user }) {
             room={room}
             session={session}
             resumed={resumedAt === session.currentQ}
-            setUnsaved={setUnsaved}
+            setUnsaved={(value) => { setUnsaved(value); if (!value) setSigningIn(false) }}
             micProblem={micProblem}
             setMicProblem={setMicProblem}
           />
@@ -128,6 +137,28 @@ export default function InterviewRoom({ user }) {
   )
 }
 
+const signInAgain = () => supabase.auth.signOut({ scope: 'local' }) // App.jsx then shows the login page
+
+/** Recording goes on behind it, so staying loses nothing. */
+function LeaveDialog({ onStay, onLeave }) {
+  const ref = useRef(null)
+  useEffect(() => {
+    const dialog = ref.current
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  return (
+    <dialog className="rm-dialog" ref={ref} aria-labelledby="rm-leave" onCancel={(e) => { e.preventDefault(); onStay() }}>
+      <h2 id="rm-leave">Leave without this answer?</h2>
+      <p>The answer you are giving now isn&apos;t saved yet and will be lost. Your earlier answers are kept.</p>
+      <div className="rm-row">
+        <button className="btn rm-primary" autoFocus onClick={onStay}>Stay here</button>
+        <button className="btn rm-secondary" onClick={onLeave}>Leave</button>
+      </div>
+    </dialog>
+  )
+}
+
 /* One question, from reading it aloud to handing the answer over.
    ready -> (thinking) -> opening -> recording -> transcribing -> next question
    with review, failed and typing as the ways out when voice does not work. */
@@ -135,11 +166,13 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
   const index = session.currentQ
   const question = session.questions[index]
   const type = questionType(question, session.type)
-  const limits = { thinking: THINK_SECONDS, recording: ANSWER_SECONDS[type], typing: ANSWER_SECONDS[type] }
+  const limits = { thinking: THINK_SECONDS, recording: ANSWER_SECONDS[type] }
+  const fewest = minWords(type)
   const answerTime = clock(ANSWER_SECONDS[type])
 
   const [phase, setPhase] = useState(() => (!session.draft ? 'ready' : session.draftDuration === null ? 'typing' : 'review'))
   const [left, setLeft] = useState(ANSWER_SECONDS[type])
+  const [typedFor, setTypedFor] = useState(0) // seconds, only a guide
   const [text, setText] = useState(session.draft)
   const [spokenFor, setSpokenFor] = useState(session.draftDuration) // seconds of speech behind the text, null when typed
   const [note, setNote] = useState(resumed ? 'Picked up where you left off.' : '')
@@ -261,26 +294,28 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
     let seconds = duration
     try {
       if (blob.size) {
-        const res = await api.transcribe(blob, { filename, terms })
+        const res = await api.transcribe(room.userId, blob, { filename, terms })
         heard = (res.text || '').trim()
         seconds = res.duration || duration
       }
     } catch (e) {
       if (turn !== turnRef.current) return
       if (e.status === 401) room.loginExpired()
-      setNote(e.message)
+      const noVoice = e.status === 404 || e.status === 405 // so for every question: typing comes first from now on
+      if (noVoice) setMicProblem(e.message)
+      setNote(noVoice ? '' : e.message)
       move('failed')
       return
     }
     if (turn !== turnRef.current) return
     const words = countWords(heard)
-    if (words >= MIN_WORDS && !checkFirst) { send(heard, seconds); return }
-    const spoken = words >= MIN_WORDS ? seconds : null
+    if (words >= fewest && !checkFirst) { send(heard, seconds); return }
+    const spoken = words >= fewest ? seconds : null
     setText(heard)
     setSpokenFor(spoken)
     room.saveDraft(heard, spoken)
     setNote(!words ? "We didn't hear any words. Check your microphone and record again, or type your answer."
-      : words < MIN_WORDS ? 'We only caught a few words. Record again, or add to it by typing.'
+      : words < fewest ? 'We only caught a few words. Record again, or add to it by typing.'
         : 'This is what we heard. Fix any wrong words, then submit.')
     move('review')
   }
@@ -305,12 +340,11 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
   }
   const skip = () => send('', null)
 
-  // One clock for thinking, speaking and typing.
-  const timed = phase === 'thinking' || phase === 'recording' || phase === 'typing'
+  // One clock for thinking and speaking. Typing is never cut off.
+  const timed = phase === 'thinking' || phase === 'recording'
   const onTimeUp = useEffectEvent(() => {
     if (phase === 'thinking') startRecording()
     if (phase === 'recording') finishRecording()
-    if (phase === 'typing') send(text, null)
   })
   const limitNow = limits[phase]
   useEffect(() => {
@@ -324,13 +358,20 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
     }, 200)
     return () => clearInterval(tick)
   }, [timed, phase, limitNow])
+  useEffect(() => {
+    if (phase !== 'typing') return
+    const startedAt = Date.now()
+    const tick = setInterval(() => setTypedFor(Math.floor((Date.now() - startedAt) / 1000)), 500)
+    return () => clearInterval(tick)
+  }, [phase])
 
   const voiceWorks = canRecord()
   const micFirst = voiceWorks && !micProblem
   const waitingToAnswer = phase === 'ready' || phase === 'thinking'
   const writing = phase === 'typing' || phase === 'review'
   const words = countWords(text)
-  const shortText = words > 0 && words < MIN_WORDS
+  const nearLimit = limitNote(text.length)
+  const shortText = words > 0 && words < fewest
 
   const status = reading ? 'Reading the question aloud' : {
     ready: 'Your turn', thinking: 'Thinking time', opening: 'Waiting for your microphone', recording: 'Listening',
@@ -382,12 +423,15 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
           <div className="rm-sheet-top">
             <span role="status">{phase === 'recording' && <i className="rm-dot" />}{status}</span>
             <span role="timer" className={timed && left <= 10 ? 'is-low' : ''}>
-              {timed ? <>{clock(left)}<span className="rm-left"> left</span></> : waitingToAnswer && `Up to ${answerTime}`}
+              {timed ? <>{clock(left)}<span className="rm-left"> left</span></> : writing && nearLimit ? <span className="rm-left">{text.length.toLocaleString('en-IN')} / {MAX_CHARS.toLocaleString('en-IN')}</span>
+                : phase === 'typing' ? <>{clock(typedFor)}<span className="rm-left"> so far</span></>
+                : waitingToAnswer && (micFirst ? `Up to ${answerTime}` : 'No time limit')}
             </span>
           </div>
           {writing ? (
             <textarea
               value={text}
+              maxLength={MAX_CHARS}
               onChange={(e) => edit(e.target.value)}
               autoFocus
               aria-label="Your answer"
@@ -396,7 +440,8 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
           ) : (
             <PenLine mode={penMode} readLevel={readLevel}>
               {waitingToAnswer && !reading && (
-                <p>{phase === 'thinking' ? 'Pick one real example. Decide the result you will end on.' : 'The clock starts when you do. Take a breath first.'}</p>
+                <p>{phase === 'thinking' ? 'Pick one real example. Decide the result you will end on.'
+                  : micFirst ? 'The clock starts when you do. Take a breath first.' : 'Take your time. There is no limit when you type.'}</p>
               )}
             </PenLine>
           )}
@@ -409,7 +454,14 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
           {micProblem && ['ready', 'typing', 'review', 'failed'].includes(phase) && <Problem>{micProblem}</Problem>}
           {phase === 'recording' && silent && <Problem>We can&apos;t hear you. Check your microphone.</Problem>}
           {!voiceWorks && phase === 'ready' && <p className="rm-note">This browser can&apos;t record sound, so type your answers.</p>}
-          {writing && <p className="rm-small">{words} {words === 1 ? 'word' : 'words'}{shortText && `. Under ${MIN_WORDS} words counts as not answered.`}</p>}
+          {writing && (
+            <p className="rm-small">
+              {words} {words === 1 ? 'word' : 'words'}
+              {nearLimit ? <>. <b className="rm-limit">{nearLimit}</b></>
+                : shortText ? `. Under ${fewest} words counts as not answered.`
+                  : phase === 'typing' && '. No time limit when you type.'}
+            </p>
+          )}
           {voiceWorks && phase === 'ready' && (
             <label className="rm-check">
               <input type="checkbox" checked={checkFirst} onChange={(e) => { setCheckFirst(e.target.checked); setPref('checkText', e.target.checked) }} />
@@ -439,9 +491,10 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
         {phase === 'transcribing' && <p className="rm-wait"><Spinner label="Working" />Next question in a moment. Scoring happens in the background.</p>}
         {phase === 'failed' && (
           <>
-            <button className="btn rm-primary" ref={primaryRef} onClick={transcribe}><Icon name="replay" />Try again</button>
-            {typeButton('Type instead', false)}
-            {recordButton('Record again', false)}
+            {!micFirst && typeButton('Type my answer', true)}
+            <button className={`btn ${micFirst ? 'rm-primary' : 'rm-secondary'}`} ref={micFirst ? primaryRef : null} onClick={transcribe}><Icon name="replay" />Try again</button>
+            {micFirst && typeButton('Type instead', false)}
+            {micFirst && recordButton('Record again', false)}
             {skipButton}
           </>
         )}
@@ -723,7 +776,7 @@ function Camera() {
   )
 }
 
-function Finish({ room, session, active, waiting, needLogin, finish, finishError, interview }) {
+function Finish({ user, room, session, active, waiting, offline, needLogin, finish, finishError, interview }) {
   const navigate = useNavigate()
   const headingRef = useRef(null)
   const { answers, questions } = session
@@ -733,14 +786,19 @@ function Finish({ room, session, active, waiting, needLogin, finish, finishError
   const building = finish === 'summary' || finish === 'saving'
 
   useEffect(() => { headingRef.current?.focus(); window.scrollTo(0, 0) }, [])
-  useEffect(() => { if (allScored && finish === 'idle') room.finish() }, [allScored, finish, room])
+  useEffect(() => { if (allScored && finish === 'idle' && !needLogin) room.finish() }, [allScored, finish, needLogin, room])
 
-  const [title, detail] = finish === 'failed' ? ['Your results are safe on this device', `They are not in your history yet. ${finishError}`]
+  const marking = waiting === 'busy' ? 'The scoring service is busy. We will try again in a moment.'
+    : waiting === 'unreachable' ? "We can't reach the server. We will try again in a moment."
+      : 'Marking your last answers. Your scorecard opens by itself.'
+  const [title, detail] = needLogin ? ['Sign in to get your scorecard', 'Your answers are safe on this device. Sign in again, then choose Continue on your dashboard.']
+    : offline ? ["You're offline", `Your ${finish === 'failed' ? 'results' : 'answers'} are safe on this device. We carry on by ourselves when you are back online.`]
+    : finish === 'failed' ? ['Your results are safe on this device', `They are not in your history yet. ${finishError}`]
     : finish === 'nothing' ? ["We couldn't score any of your answers", 'Nothing was added to your history. Your answers are kept on this device, so you can try again now or come back later.']
       : finish === 'summary' ? ['All done', 'Writing your summary.']
         : finish === 'saving' ? ['All done', 'Saving your interview.']
           : failed && !answers.some(a => a.state === 'pending') ? [`${failed} ${failed === 1 ? 'answer' : 'answers'} couldn't be scored`, scored ? 'Your answers are kept. Try scoring again, or finish and see the rest.' : 'Your answers are kept on this device. Try again now, or come back later.']
-            : ['That was the last question', waiting ? 'The scoring service is busy. We will try again in a moment.' : 'Marking your last answers. Your scorecard opens by itself.']
+            : ['That was the last question', marking]
 
   const label = (a) => (a.state === 'scored' ? (a.result.status === 'not_answered' ? 'No answer' : 'Scored') : a.state === 'failed' ? "Couldn't score" : a.index === active && !waiting ? 'Scoring' : 'Waiting')
 
@@ -770,13 +828,14 @@ function Finish({ room, session, active, waiting, needLogin, finish, finishError
         {finish === 'failed' && (
           <>
             <button className="btn rm-primary" onClick={() => room.finish(true)}>Try saving again</button>
-            <button className="btn rm-secondary" onClick={() => navigate('/scorecard', { state: { interview, unsaved: true } })}>View results anyway</button>
+            <button className="btn rm-secondary" onClick={() => navigate('/scorecard', { state: own(user, { interview, unsaved: true }) })}>View results anyway</button>
           </>
         )}
-        {finish !== 'failed' && !building && failed > 0 && (
+        {offline && !needLogin && finish !== 'failed' && <button className="btn rm-secondary" onClick={room.resume}>Try now</button>}
+        {!offline && finish !== 'failed' && !building && failed > 0 && (
           <button className="btn rm-primary" onClick={() => room.retry()}>{failed > 1 ? 'Try all again' : 'Try again'}</button>
         )}
-        {finish === 'idle' && !needLogin && scored > 0 && (failed > 0 || waiting) && (
+        {finish === 'idle' && !needLogin && !offline && scored > 0 && (failed > 0 || waiting) && (
           <button className="btn rm-secondary" onClick={() => room.finish(true)}>Finish without {answers.length - scored === 1 ? 'it' : 'these'}</button>
         )}
       </div>

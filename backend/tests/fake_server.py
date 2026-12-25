@@ -197,6 +197,17 @@ class FakeAuth:
         return SimpleNamespace(user=SimpleNamespace(id=match.group(1)))
 
 
+def column_value(row: dict, column: str):
+    """A column, or a value inside a JSON column: results->0->session->>client_id"""
+    value = row
+    for key in re.split(r"->>?", column):
+        if isinstance(value, list):
+            value = value[int(key)] if int(key) < len(value) else None
+        else:
+            value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
 class FakeQuery:
     """select/insert/eq/order/limit/single row reads on one in-memory table, as one signed-in user."""
 
@@ -237,7 +248,7 @@ class FakeQuery:
                 self.rows.extend(added)
             return SimpleNamespace(data=copy.deepcopy(added))
         found = [r for r in self.rows if r["user_id"] == self.user_id
-                 and all(str(r.get(c)) == str(v) for c, v in self.filters)]
+                 and all(str(column_value(r, c)) == str(v) for c, v in self.filters)]
         if self.sort:
             found.sort(key=lambda r: r[self.sort[0]], reverse=self.sort[1])
         return SimpleNamespace(data=copy.deepcopy(found[:self.max_rows]))

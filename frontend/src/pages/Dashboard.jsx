@@ -4,6 +4,7 @@ import { api } from '../lib/api'
 import { TYPE_LABELS, LEVEL_NAMES } from '../lib/levels'
 import { interviewTitle, overallScore, shortDate } from '../lib/results'
 import { signOut } from '../lib/authErrors'
+import { own } from '../lib/owned'
 import { clearSession, loadSession } from '../lib/session'
 import { LevelChip, Spinner, TopBar } from '../components/ui'
 import { LoadError } from '../components/LoadError'
@@ -86,7 +87,8 @@ export default function Dashboard({ user }) {
               {scored.length > 1 && (
                 <div className="db-chart">
                   <h3>{scored.length > CHART_LIMIT ? `Your last ${CHART_LIMIT} scores` : 'Your scores over time'}</h3>
-                  <ScoreChart points={scored.slice(0, CHART_LIMIT).reverse()} />
+                  <p className="db-goal">7 or more means interview ready</p>
+                  <ScoreChart points={scored.slice(0, CHART_LIMIT).reverse()} user={user} />
                 </div>
               )}
             </section>
@@ -103,7 +105,7 @@ export default function Dashboard({ user }) {
                 </div>
               </div>
               {list.length
-                ? <ul className="db-list">{list.map(row => <Row key={row.id} row={row} />)}</ul>
+                ? <ul className="db-list">{list.map(row => <Row key={row.id} row={row} user={user} />)}</ul>
                 : <p className="db-none">You haven’t done a {filter} interview yet.</p>}
             </section>
           </>
@@ -113,7 +115,7 @@ export default function Dashboard({ user }) {
   )
 }
 
-function Row({ row: { id, interview, score, title, date } }) {
+function Row({ row: { id, interview, score, title, date }, user }) {
   const count = interview.questions?.length || interview.results?.length || 0
   const facts = [
     TYPE_LABELS[interview.interview_type],
@@ -128,14 +130,14 @@ function Row({ row: { id, interview, score, title, date } }) {
   return (
     <li>
       <div className="db-role">
-        <Link to={`/scorecard/${id}`} state={{ interview }}>{title}</Link>
+        <Link to={`/scorecard/${id}`} state={own(user, { interview })}>{title}</Link>
         <p>{facts.join(' · ')}</p>
       </div>
       <div className="db-score">
         {score !== null && <b>{score.toFixed(1)}<span className="sr-only"> out of 10</span></b>}
         <LevelChip score={score} />
       </div>
-      <Link className="btn btn-outline" to="/setup" state={{ prefill }} aria-label={`Practise again: ${title}`}>Practise again</Link>
+      <Link className="btn btn-outline" to="/setup" state={own(user, { prefill })} aria-label={`Practise again: ${title}`}>Practise again</Link>
     </li>
   )
 }

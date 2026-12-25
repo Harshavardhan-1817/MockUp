@@ -32,8 +32,13 @@
 .rm-progress .is-now { background: #7f90ff; }
 .rm-banner { width: calc(100% - 48px); max-width: 1080px; margin: 16px auto 0; padding: 12px 16px; border-radius: var(--r); background: #472128; color: #ffe1e4; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 
+.rm-dialog { margin: auto; width: min(440px, calc(100% - 32px)); padding: 24px; border: 1px solid var(--room-line); border-radius: var(--r-lg); background: var(--room-2); color: var(--room-text); }
+.rm-dialog::backdrop { background: rgb(6 10 20 / .7); }
+.rm-dialog p { margin: 10px 0 20px; color: var(--room-dim); }
+
 /* question, sheet, actions; camera on the right */
-.rm-main { position: relative; flex: 1; width: 100%; max-width: 1128px; margin: 0 auto; padding: 28px 24px 0; display: grid; grid-template-columns: minmax(0, 1fr) 200px; grid-template-rows: auto auto 1fr; column-gap: 48px; align-items: start; }
+/* fills the window below the 68px header, but not without end on tall screens */
+.rm-main { position: relative; min-height: min(100vh - 68px, 880px); min-height: min(100dvh - 68px, 880px); width: 100%; max-width: 1128px; margin: 0 auto; padding: 28px 24px 0; display: grid; grid-template-columns: minmax(0, 1fr) 200px; grid-template-rows: auto 1fr auto; column-gap: 48px; align-items: start; }
 .rm-ask, .rm-answer, .rm-dock { grid-column: 1; }
 .rm-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--room-dim); }
 .rm-meta span:first-child { color: var(--room-text); font-weight: 600; }
@@ -50,22 +55,22 @@
 .rm-why p { max-width: 60ch; padding-top: 2px; color: var(--room-text); }
 
 /* the sheet */
-.rm-answer { margin-top: 20px; }
-.rm-sheet { position: relative; background: var(--sheet); color: var(--ink); border-radius: 6px; }
+.rm-answer { margin-top: 20px; align-self: stretch; display: flex; flex-direction: column; } /* takes the free height */
+.rm-sheet { flex: 1; display: flex; flex-direction: column; position: relative; background: var(--sheet); color: var(--ink); border-radius: 6px; }
 .rm-sheet::before { content: ''; position: absolute; z-index: 1; left: 34px; top: 0; bottom: 0; width: 1.5px; background: var(--margin-line); }
 /* above the pen, so the time is always readable */
-.rm-sheet-top { position: relative; z-index: 3; display: flex; justify-content: space-between; align-items: center; gap: 12px; height: 48px; padding: 0 18px 0 46px; border-bottom: 1px solid var(--rule); font-weight: 600; }
+.rm-sheet-top { position: relative; z-index: 3; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex: 0 0 48px; padding: 0 18px 0 46px; border-bottom: 1px solid var(--rule); font-weight: 600; }
 .rm-sheet-top [role=timer] { font-family: var(--display); font-size: 1.15rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .rm-left { font-family: var(--body); font-size: .92rem; font-weight: 500; }
 .rm-sheet-top .is-low { color: var(--red); }
 .rm-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--red); margin-right: 8px; }
-.rm-paper { position: relative; height: 224px; }
+.rm-paper { flex: 1; position: relative; min-height: 224px; }
 .rm-paper canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .rm-paper p { position: absolute; left: 46px; right: 16px; top: 36px; line-height: 36px; color: var(--ink-2); text-wrap: wrap; }
 .rm-pen { position: absolute; z-index: 2; left: -8px; top: -88px; width: 16px; height: 88px; transform-origin: 50% 100%; pointer-events: none; }
 .rm-pen-body { fill: var(--pen); }
 .rm-pen[data-ink=red] .rm-pen-body { fill: var(--red); }
-.rm-sheet textarea { display: block; width: 100%; height: 224px; padding: 6px 18px 0 46px; border: 0; border-radius: 0 0 6px 6px; resize: none; line-height: 36px; font-size: 1.06rem; color: var(--ink); background: repeating-linear-gradient(to bottom, transparent 0 35px, var(--rule) 35px 36px) local; caret-color: var(--pen); }
+.rm-sheet textarea { display: block; flex: 1; width: 100%; min-height: 224px; padding: 6px 18px 0 46px; border: 0; border-radius: 0 0 6px 6px; resize: none; line-height: 36px; font-size: 1.06rem; color: var(--ink); background: repeating-linear-gradient(to bottom, transparent 0 35px, var(--rule) 35px 36px) local; caret-color: var(--pen); }
 .rm-sheet textarea::placeholder { color: var(--ink-3); opacity: 1; }
 .rm-sheet textarea:focus { outline: none; }
 .rm-sheet:has(textarea:focus) { outline: 3px solid #7f90ff; outline-offset: 2px; }
@@ -74,6 +79,7 @@
 .rm-note { padding: 10px 14px; border-radius: var(--r); background: var(--room-2); border: 1px solid var(--room-line); font-size: .96rem; scroll-margin: 90px 0 150px; }
 .rm-note.is-bad { background: #472128; border-color: #7d3a45; color: #ffe1e4; }
 .rm-small { font-size: .92rem; color: var(--room-dim); font-variant-numeric: tabular-nums; }
+.rm-limit { color: #ffd68a; }
 .rm-check { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; width: fit-content; font-size: .95rem; color: var(--room-dim); cursor: pointer; }
 .rm-check input { width: 18px; height: 18px; accent-color: #7f90ff; flex-shrink: 0; }
 
@@ -105,14 +111,12 @@
 .rm-finish .rm-dock { padding-top: 20px; }
 .rm-finish .rm-dock:empty { display: none; }
 
-@media (min-height: 880px) { .rm-paper, .rm-sheet textarea { height: 296px; } }
-
 @media (max-width: 760px) {
   .rm-top { padding: 6px 16px; min-height: 56px; gap: 10px; }
   .rm-role { display: none; }
   .rm-top .rm-quiet { margin-right: -14px; padding: 8px 14px; }
   .rm-progress { padding: 0 16px; }
-  .rm-main { display: flex; flex-direction: column; align-items: stretch; padding: 18px 16px 0; }
+  .rm-main { flex: 1; min-height: auto; display: flex; flex-direction: column; align-items: stretch; padding: 18px 16px 0; }
   .rm-ask h1 { margin: 12px 0 14px; }
   .rm-main:has(.rm-cam:not(.is-error)) .rm-meta { flex-direction: column; min-height: 76px; padding-right: 100px; }
   .rm-cam { position: absolute; top: 18px; right: 16px; width: 88px; }
@@ -127,7 +131,7 @@
   .rm-cam.is-error p { display: block; }
   .rm-cam.is-error .rm-tool { position: static; width: auto; padding: 8px 12px; border: 1.5px solid var(--room-line); }
   .rm-answer { margin-top: 18px; }
-  .rm-paper, .rm-sheet textarea { height: 152px; }
+  .rm-paper, .rm-sheet textarea { flex: 0 0 152px; min-height: 0; }
   .rm-sheet::before { left: 26px; }
   .rm-sheet-top, .rm-sheet textarea { padding-left: 36px; padding-right: 14px; }
   .rm-paper p { left: 36px; top: 0; }
