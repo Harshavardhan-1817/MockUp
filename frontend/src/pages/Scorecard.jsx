@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../lib/api'
-import { TYPE_LABELS, LEVEL_NAMES, levelFor } from '../lib/levels'
+import { TYPE_LABELS, LEVEL_NAMES, SUPPORT_NAMES, levelFor } from '../lib/levels'
 import { markUp } from '../lib/markup'
-import { errorText, interviewTitle, overallScore, readResults, shortDate } from '../lib/results'
+import { errorText, interviewTitle, overallScore, prefillFrom, readResults, readSession, shortDate } from '../lib/results'
 import { clearSession } from '../lib/session'
 import { own, owned } from '../lib/owned'
 import { LevelChip, Spinner, TopBar } from '../components/ui'
 import { Checklist } from '../components/Checklist'
+import { CompanyCheck } from '../components/CompanyCheck'
 import { LoadError } from '../components/LoadError'
-import { MarkedAnswer } from '../components/MarkedAnswer'
+import { LooseNotes, MarkedAnswer } from '../components/MarkedAnswer'
 import { ScoreMark } from '../components/ScoreMark'
 import './Scorecard.css'
 
@@ -72,17 +73,17 @@ function Card({ interview, unsaved, user }) {
   const navigate = useNavigate()
   usePrintOpen()
   const { questions, job_description: jd, interview_type: type, difficulty, role_name } = interview
-  const session = interview.results?.[0]?.session || {}
+  const session = readSession(interview)
   const results = readResults(interview)
   const score = overallScore(interview)
   const level = levelFor(score)
   const answered = results.filter(r => r.status !== 'not_answered').length
   const unscored = results.filter(r => r.status === 'not_scored').length
   const olderMarking = results.some(r => r.status === 'answered' && !r.rubric.length)
-  const facts = [TYPE_LABELS[type], LEVEL_NAMES[difficulty], shortDate(interview.created_at)].filter(Boolean).join(' · ')
+  const facts = [session.company_name, TYPE_LABELS[type], LEVEL_NAMES[difficulty], SUPPORT_NAMES[session.support], shortDate(interview.created_at)].filter(Boolean).join(' · ')
 
   const retrySame = () => navigate('/interview', {
-    state: own(user, { questions, jd, type, difficulty, role_name, jd_profile: { must_have_skills: session.must_have_skills || [] } }),
+    state: own(user, { questions, jd, type, difficulty, role_name, jd_profile: { must_have_skills: session.must_have_skills }, support: session.support || 'practice', company_name: session.company_name, company_about: '' }),
   })
   const goTo = (i) => {
     const el = document.getElementById(`question-${i + 1}`)
@@ -132,7 +133,7 @@ function Card({ interview, unsaved, user }) {
       <div className="sc-actions no-print">
         {/* starting another interview would replace answers that aren't saved yet */}
         {!unsaved && questions?.length > 0 && <button className="btn btn-primary" onClick={retrySame}>Retry same questions</button>}
-        {!unsaved && <Link className="btn btn-outline" to="/setup" state={own(user, { prefill: { jd, type, difficulty, role_name } })}>New questions</Link>}
+        {!unsaved && <Link className="btn btn-outline" to="/setup" state={own(user, { prefill: prefillFrom(interview) })}>New questions</Link>}
         <button className="btn btn-quiet" onClick={() => window.print()}>Print or save as PDF</button>
       </div>
 
@@ -141,7 +142,7 @@ function Card({ interview, unsaved, user }) {
 
       <section aria-labelledby="sc-questions">
         <h2 id="sc-questions">Your marked answers</h2>
-        {results.map((r, i) => <Question key={i} r={r} n={i + 1} />)}
+        {results.map((r, i) => <Question key={i} r={r} n={i + 1} company={session.company_name} />)}
         {!results.length && <p className="sc-lead">No answers were saved with this interview.</p>}
       </section>
     </Shell>
@@ -265,14 +266,17 @@ function Coaching({ user, interview, results, saved }) {
 
 function Skills({ results, mustHave }) {
   const tested = new Map()
+  const fromJd = mustHave.map(s => s.toLowerCase())
   results.forEach(r => {
     if (!r.skill || r.skill.toLowerCase() === 'general') return
     const key = r.skill.toLowerCase()
+    // The skill of a resume or company question may not be in the job description.
+    if ((r.source === 'resume' || r.question_type === 'company') && !fromJd.includes(key)) return
     const best = tested.get(key)?.score ?? null
     const score = r.final_score === null ? best : Math.max(best ?? 0, r.final_score)
     tested.set(key, { name: tested.get(key)?.name || r.skill, score })
   })
-  const untested = (Array.isArray(mustHave) ? mustHave : []).filter(s => typeof s === 'string' && !tested.has(s.trim().toLowerCase()))
+  const untested = mustHave.filter(s => !tested.has(s.toLowerCase()))
   if (!tested.size && !untested.length) return null
   return (
     <section aria-labelledby="sc-skills">
@@ -289,13 +293,13 @@ function Skills({ results, mustHave }) {
   )
 }
 
-function Question({ r, n }) {
+function Question({ r, n, company }) {
   const covered = r.rubric.filter(i => i.status === 'present').length
-  const facts = [TYPE_LABELS[r.question_type], r.skill && r.skill.toLowerCase() !== 'general' && r.skill].filter(Boolean)
+  const facts = [TYPE_LABELS[r.question_type], r.skill && r.skill.toLowerCase() !== 'general' && r.question_type !== 'company' && r.skill, r.source === 'resume' && 'From your resume'].filter(Boolean)
   const blank = r.status === 'not_answered'
   const good = r.strengths.length || !r.old.good ? r.strengths : [{ quote: '', why: r.old.good }]
   const fixes = r.fixes.length || !r.old.missing ? r.fixes : [{ quote: '', issue: r.old.missing, fix: '' }]
-  const markup = markUp(r.answer, { strengths: good, fixes })
+  const markup = markUp([r.answer, r.follow_up?.answer], { strengths: good, fixes })
   const noteFor = (i) => markup.notes.find(m => m.kind === 'fix' && m.index === i)
   const nextStep = r.next_step || r.old.tip
 
@@ -318,9 +322,18 @@ function Question({ r, n }) {
       {r.status === 'answered' && (r.where_you_are || r.old.note) && <p>{r.where_you_are || r.old.note}</p>}
 
       {r.answer
-        ? <MarkedAnswer markup={markup} strengths={good} fixes={fixes} />
+        ? <MarkedAnswer segments={markup.parts[0]} notes={markup.notes.filter(m => m.part === 0)} strengths={good} fixes={fixes} />
         : !blank && <p className="hint">The words of this answer weren’t saved.</p>}
-      {!r.answer && !blank && good.map((s, i) => s.why && <p key={i}><b>Good.</b> {s.why}</p>)}
+      {r.follow_up && (
+        <section className="sc-follow" aria-label="Follow-up question">
+          <h4>Follow-up: {r.follow_up.question}</h4>
+          {r.follow_up.answer
+            ? <MarkedAnswer segments={markup.parts[1]} notes={markup.notes.filter(m => m.part === 1)} strengths={good} fixes={fixes} />
+            : <p className="hint">You skipped this one. That doesn’t lower your score.</p>}
+        </section>
+      )}
+      {(r.answer || r.follow_up?.answer) && <LooseNotes strengths={good} notes={markup.notes} />}
+      {!r.answer && !r.follow_up?.answer && !blank && good.map((s, i) => s.why && <p key={i}><b>Good.</b> {s.why}</p>)}
 
       {fixes.length > 0 && (
         <div>
@@ -328,13 +341,16 @@ function Question({ r, n }) {
           <ol className="sc-fixes">
             {/* a fix marked on the answer already says what is wrong in its note */}
             {fixes.map((f, i) => (noteFor(i) && f.fix
-              ? <li key={i}>{f.fix} <span>See note {noteFor(i).n} on your answer.</span></li>
+              ? <li key={i}>{f.fix} <span>See note {noteFor(i).n} on your {noteFor(i).part ? 'follow-up answer' : 'answer'}.</span></li>
               : <li key={i}><b>{f.issue}</b>{f.fix && <span>{f.fix}</span>}</li>
             ))}
           </ol>
         </div>
       )}
       {nextStep && <div><h4>Next time</h4><p>{nextStep}</p></div>}
+
+      {r.question_type === 'company' && r.status === 'answered' && <CompanyCheck company={company} items={r.company_check} />}
+      {r.hints_used > 0 && <p className="hint">You used {r.hints_used} {r.hints_used === 1 ? 'hint' : 'hints'} on this question. Hints don’t change your score.</p>}
 
       <div className="sc-more">
         {r.rubric.length > 0 && !blank && (
@@ -366,6 +382,7 @@ function Question({ r, n }) {
           <details>
             <summary>How you said it <span>not part of your score</span></summary>
             <ul className="sc-bullets">{r.tips.map((t, i) => <li key={i}>{t}</li>)}</ul>
+            {r.follow_up?.answer && <p className="hint">This is about your first answer, not the follow-up.</p>}
           </details>
         )}
       </div>

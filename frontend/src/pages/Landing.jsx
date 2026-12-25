@@ -18,6 +18,8 @@ const SAMPLE_CHECKLIST = [
 
 const PAPER = [
   { type: 'Introduction', q: 'Tell me about yourself and why you want this backend role.' },
+  { type: 'Company', q: 'What do you know about us, and why would you like to work here?' },
+  { type: 'From your resume', q: 'You built a library booking app. How did you make search faster?' },
   { type: 'Technical', q: 'The job asks for SQL. How would you find out why a query is slow?' },
   { type: 'Behavioral', q: 'Tell me about a time you disagreed with a teammate.' },
   { type: 'Closing', q: 'Do you have any questions for us?' },
@@ -73,14 +75,14 @@ export default function Landing({ user }) {
           <div className="lp-text">
             <h2>What an interview looks like</h2>
             <ol className="lp-steps">
-              <li><b>Paste the job description.</b> Pick technical, behavioral or mixed, and your level.</li>
-              <li><b>Answer one question at a time.</b> Speak in any modern browser, or type if you can’t talk right now.</li>
-              <li><b>Read your marked answers.</b> See what to fix first, and your own answer rewritten. Keep what is true, and fill in the [brackets] with facts only you know.</li>
+              <li><b>Paste the job description.</b> Add your resume and the company’s name if you like, for questions about your own projects and about the company.</li>
+              <li><b>Answer one question at a time.</b> Speak in any modern browser, or type if you can’t talk right now. When an answer is vague, the interviewer may ask a follow-up about something you said. Stuck? Practice mode has hints, and they don’t change your score.</li>
+              <li><b>Read your marked answers.</b> See what to fix first, and your own answer rewritten. Keep what is true, and fill in the [brackets] with facts only you know. If you pasted the company’s About page, you also see how your facts compare with it.</li>
               <li><b>Try again.</b> Old results stay on your dashboard, so you can reopen them or practise the same role again.</li>
             </ol>
           </div>
           <figure className="lp-paper">
-            <figcaption>Sample questions for a backend developer job</figcaption>
+            <figcaption>Sample questions for a backend developer job, with a resume and a company added</figcaption>
             <ol>
               {PAPER.map(p => (
                 <li key={p.type}>

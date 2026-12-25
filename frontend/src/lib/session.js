@@ -1,5 +1,5 @@
 import { api, isOffline } from './api'
-import { MAX_CHARS } from './limits'
+import { MAX_CHARS, countWords } from './limits'
 import { averageScore } from './levels'
 
 // The interview in progress. It lives in localStorage so a refresh, a crash or
@@ -12,12 +12,37 @@ const MAX_TRIES_UNREACHABLE = 5 // about half a minute
 const LONGEST_WAIT = 90 // seconds; a longer Retry-After is shown as "couldn't score" instead
 const SUMMARY_WAIT = 20000
 const ANSWER_STATES = ['pending', 'scored', 'failed']
+const MAX_FOLLOW_UPS = 3
+const FOLLOW_UP_WAIT = 12000 // the server answers within about 8 seconds
+const FOLLOW_UP_TRIES = 2 // a refresh may ask once more
+export const MAX_HINTS = 3
 
 const keyFor = (userId) => `mockup:interview:${userId}`
 const memory = new Map() // used when localStorage is full or blocked
 const rooms = new Map()
 const newId = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` // randomUUID needs https
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
+
+export const minWords = (type) => (type === 'closing' ? 3 : 8) // the backend counts anything shorter as not answered
+
+const line = (value) => (typeof value === 'string' ? value.trim() : '')
+const isUnsettled = (a) => ['checking', 'open'].includes(a?.followUp?.state)
+
+/** The last answer while its follow-up is being decided or answered, otherwise null. */
+export function openFollowUp(session) {
+  const last = session?.answers.at(-1)
+  return isUnsettled(last) ? last : null
+}
+
+function cleanFollowUp(raw, isLast) {
+  if (!raw || typeof raw !== 'object') return undefined
+  const question = line(raw.question)
+  if (raw.state === 'checking' && isLast) return { state: 'checking', tries: Number(raw.tries) || 0 }
+  if (!question || !['open', 'done'].includes(raw.state)) return { state: 'none' }
+  const asked = { question, quote: line(raw.quote) }
+  if (raw.state === 'open' && isLast) return { ...asked, state: 'open' }
+  return { ...asked, state: 'done', text: line(raw.text), duration: raw.duration ?? null, typed: !!raw.typed }
+}
 
 /** Rebuilds a safe session from stored data, or null when it cannot be used. */
 function clean(raw) {
@@ -31,6 +56,7 @@ function clean(raw) {
     const lost = !ANSWER_STATES.includes(a.state) || (a.state === 'scored' && !a.result)
     answers.push(lost ? { ...a, state: 'pending', result: null } : a)
   }
+  answers.forEach((a, i) => { answers[i] = { ...a, followUp: cleanFollowUp(a.followUp, i === answers.length - 1 && a.state === 'pending') } })
   return {
     ...raw,
     client_id: raw.client_id || newId(),
@@ -39,6 +65,10 @@ function clean(raw) {
     difficulty: raw.difficulty || 'fresher',
     draft: typeof raw.draft === 'string' ? raw.draft : '',
     draftDuration: raw.draftDuration ?? null,
+    support: ['practice', 'interview'].includes(raw.support) ? raw.support : '', // '' = started before there was a choice
+    company_name: line(raw.company_name),
+    company_about: line(raw.company_about),
+    hints: Math.min(MAX_HINTS, Math.max(0, Math.floor(Number(raw.hints)) || 0)),
     answers,
     currentQ: answers.length,
   }
@@ -80,10 +110,21 @@ export function setPref(name, value) {
   try { localStorage.setItem(`mockup:pref:${name}`, JSON.stringify(value)) } catch { /* not remembered, still works */ }
 }
 
-const QUESTION_TYPES = ['intro', 'technical', 'behavioral', 'closing']
+const QUESTION_TYPES = ['intro', 'technical', 'behavioral', 'closing', 'company']
 export function questionType(question, interviewType) {
   if (QUESTION_TYPES.includes(question?.type)) return question.type
   return interviewType === 'technical' ? 'technical' : 'behavioral'
+}
+
+/** What a result keeps besides the marks, scored or not. */
+function resultDetails(s, answer) {
+  const q = s.questions[answer.index]
+  const f = answer.followUp
+  return {
+    ...(f?.question && { follow_up: { question: f.question, answer: f.text || '' } }),
+    ...(s.support === 'practice' && { hints_used: answer.hints_used || 0 }),
+    ...(q.source && { source: q.source }),
+  }
 }
 
 // waiting: '', 'busy' or 'unreachable' = trying again soon. offline = paused until the connection is back.
@@ -96,6 +137,8 @@ class Room {
     this.state = EMPTY
     this.listeners = new Set()
     this.running = false
+    this.asking = '' // names the answer that is being looked at
+    this.noFollowUps = false // backends before 3.1 cannot ask them
   }
 
   subscribe = (fn) => { this.listeners.add(fn); return () => this.listeners.delete(fn) }
@@ -111,14 +154,16 @@ class Room {
 
   isCurrent(startedAt) { return !this.state.elsewhere && this.state.session?.startedAt === startedAt }
 
-  begin = ({ questions, jd = '', type = 'mixed', difficulty = 'fresher', role_name = '', jd_profile = null }, launchKey) => {
+  begin = ({ questions, jd = '', type = 'mixed', difficulty = 'fresher', role_name = '', jd_profile = null, support, company_name = '', company_about = '' }, launchKey) => {
     this.state = EMPTY
     this.save({
       version: VERSION, startedAt: Date.now(), launchKey,
       client_id: newId(), // lets the server recognise a repeated save
       questions: questions.map(q => (typeof q === 'string' ? { question: q } : q)), // the oldest interviews stored plain text
       jd: (jd || '').slice(0, MAX_CHARS), type: type || 'mixed', difficulty: difficulty || 'fresher', role_name, jd_profile,
-      currentQ: 0, draft: '', draftDuration: null, answers: [],
+      support: support === 'interview' ? 'interview' : 'practice',
+      company_name: line(company_name), company_about: line(company_about).slice(0, MAX_CHARS),
+      currentQ: 0, draft: '', draftDuration: null, hints: 0, answers: [],
     })
   }
 
@@ -130,6 +175,7 @@ class Room {
     const finish = ['failed', 'nothing'].includes(this.state.finish) ? 'idle' : this.state.finish
     this.set({ needLogin: false, offline: false, finish })
     this.save(this.state.session)
+    this.askFollowUp()
     this.score()
   }
 
@@ -157,18 +203,94 @@ class Room {
   /** Returns false when this question already has an answer (double click, timer and button together). */
   submit = (index, { text, duration = null, typed = false }) => {
     const s = this.state.session
-    if (!s || this.state.elsewhere || s.currentQ !== index) return false
-    this.save({
-      ...s,
-      draft: '',
-      draftDuration: null,
-      currentQ: index + 1,
-      answers: [...s.answers, { index, text: text.trim().slice(0, MAX_CHARS), duration, typed, state: 'pending', result: null }],
-    })
+    if (!s || this.state.elsewhere || s.currentQ !== index || openFollowUp(s)) return false
+    const answer = { index, text: text.trim().slice(0, MAX_CHARS), duration, typed, state: 'pending', result: null, hints_used: s.hints || 0 }
+    if (this.mayFollowUp(s, answer)) answer.followUp = { state: 'checking', tries: 0 }
+    this.save({ ...s, draft: '', draftDuration: null, hints: 0, currentQ: index + 1, answers: [...s.answers, answer] })
     this.set({ needLogin: false, offline: false }) // signing in from another tab may have fixed it
+    this.askFollowUp()
     this.score()
     return true
   }
+
+  showHint = (index) => {
+    const s = this.state.session
+    if (s?.support === 'practice' && s.currentQ === index && !openFollowUp(s)) this.save({ ...s, hints: Math.min(MAX_HINTS, (s.hints || 0) + 1) })
+  }
+
+  mayFollowUp(s, answer) {
+    const type = questionType(s.questions[answer.index], s.type)
+    return !this.noFollowUps && !isOffline() && type !== 'closing' && countWords(answer.text) >= minWords(type)
+      && s.answers.filter(a => a.followUp?.question).length < MAX_FOLLOW_UPS
+  }
+
+  /** Asks the server whether the interviewer wants to know more. Always ends, so the interview never waits for it long. */
+  async askFollowUp() {
+    const s = this.state.session
+    const answer = openFollowUp(s)
+    if (this.state.elsewhere || answer?.followUp.state !== 'checking') return
+    const { index } = answer
+    const name = `${s.startedAt}-${index}`
+    if (this.asking === name) return
+    const tries = answer.followUp.tries + 1
+    let found = null
+    if (tries <= FOLLOW_UP_TRIES) {
+      this.asking = name
+      this.setAnswer(s.startedAt, index, { followUp: { state: 'checking', tries } })
+      const q = s.questions[index]
+      try {
+        found = await Promise.race([
+          api.followUp(this.userId, {
+            question: q.question,
+            answer: answer.text,
+            question_type: questionType(q, s.type),
+            difficulty: s.difficulty,
+            skill: q.skill || '',
+            what_to_look_for: q.what_to_look_for || '',
+            ideal_points: q.ideal_answer_points || [],
+          }),
+          sleep(FOLLOW_UP_WAIT).then(() => null),
+        ])
+      } catch (e) {
+        // An extra, so a failure only means that nothing is asked.
+        if (e.status === 404 || e.status === 405) this.noFollowUps = true
+        if (e.status === 401 && this.isCurrent(s.startedAt)) this.set({ needLogin: true })
+      } finally {
+        if (this.asking === name) this.asking = ''
+      }
+    }
+    const question = line(found?.question)
+    if (this.isCurrent(s.startedAt)) {
+      this.settle(index, 'checking', question ? { state: 'open', question, quote: line(found.quote) } : { state: 'none' })
+    }
+  }
+
+  /** Changes the follow-up only when it is still in the state the caller saw, so repeated clicks and late replies do nothing. */
+  settle(index, from, followUp) {
+    const answer = openFollowUp(this.state.session)
+    if (this.state.elsewhere || answer?.index !== index || answer.followUp.state !== from) return false
+    this.setAnswer(this.state.session.startedAt, index, { followUp })
+    this.score()
+    return true
+  }
+
+  /** Go to the next question without waiting for the interviewer. */
+  stopChecking = (index) => this.settle(index, 'checking', { state: 'none' })
+
+  submitFollowUp = (index, { text, duration = null, typed = false }) => {
+    const s = this.state.session
+    const answer = openFollowUp(s)
+    if (this.state.elsewhere || answer?.index !== index || answer.followUp.state !== 'open') return false
+    this.set({ needLogin: false, offline: false })
+    const { question, quote } = answer.followUp
+    const followUp = { state: 'done', question, quote, text: text.trim().slice(0, MAX_CHARS), duration, typed }
+    // In one save, so a refresh never finds the draft under the next question.
+    this.save({ ...s, draft: '', draftDuration: null, answers: s.answers.map(a => (a.index === index ? { ...a, followUp } : a)) })
+    this.score()
+    return true
+  }
+
+  skipFollowUp = (index) => this.submitFollowUp(index, { text: '' })
 
   loginExpired = () => this.set({ needLogin: true })
 
@@ -192,7 +314,7 @@ class Room {
     try {
       for (;;) {
         const s = this.state.session
-        const next = !this.state.elsewhere && !this.state.needLogin && !this.state.offline && s?.answers.find(a => a.state === 'pending')
+        const next = !this.state.elsewhere && !this.state.needLogin && !this.state.offline && s?.answers.find(a => a.state === 'pending' && !isUnsettled(a))
         if (!next) break
         this.set({ active: next.index, waiting: '' })
         await this.scoreOne(s, next)
@@ -220,10 +342,12 @@ class Room {
           ideal_points: q.ideal_answer_points || [],
           answer_duration: answer.typed ? null : answer.duration,
           typed: answer.typed,
+          ...(answer.followUp?.text && { follow_up: { question: answer.followUp.question, answer: answer.followUp.text } }),
+          ...(question_type === 'company' && s.company_name && { company_name: s.company_name, company_about: s.company_about }),
         })
         const usable = data && typeof data === 'object' && typeof data.final_score === 'number'
         this.setAnswer(s.startedAt, answer.index, usable
-          ? { state: 'scored', result: { ...data, question: q.question, answer: answer.text, skill: q.skill || data.skill || '', question_type } }
+          ? { state: 'scored', result: { ...data, question: q.question, answer: answer.text, skill: q.skill || data.skill || '', question_type, ...resultDetails(s, answer) } }
           : { state: 'failed', error: 'The score came back empty.' })
         return
       } catch (e) {
@@ -245,7 +369,7 @@ class Room {
   finish = async (force = false) => {
     const s = this.state.session
     if (!s || this.state.elsewhere || ['summary', 'saving', 'saved'].includes(this.state.finish)) return
-    if (s.currentQ < s.questions.length || (!force && s.answers.some(a => a.state !== 'scored'))) return
+    if (s.currentQ < s.questions.length || openFollowUp(s) || (!force && s.answers.some(a => a.state !== 'scored'))) return
 
     const results = s.answers.map(a => a.result || {
       status: 'not_scored',
@@ -256,6 +380,7 @@ class Room {
       skill: s.questions[a.index].skill || '',
       rubric: [], strengths: [], fixes: [],
       delivery: null,
+      ...resultDetails(s, a),
     })
     const overall_score = averageScore(results)
     if (overall_score === null) { this.set({ finish: 'nothing' }); return }
@@ -275,7 +400,7 @@ class Room {
       this.save({ ...this.state.session, summary, summaryDone })
     }
 
-    results[0] = { ...results[0], session: { client_id: s.client_id, summary, must_have_skills: s.jd_profile?.must_have_skills || [] } }
+    results[0] = { ...results[0], session: { client_id: s.client_id, summary, must_have_skills: s.jd_profile?.must_have_skills || [], ...(s.support && { support: s.support }), company_name: s.company_name || '' } }
     const row = { role_name, job_description: s.jd, interview_type: s.type, difficulty: s.difficulty, questions: s.questions, results, overall_score }
     this.set({ finish: 'saving', interview: { ...row, created_at: new Date().toISOString() } })
     try {

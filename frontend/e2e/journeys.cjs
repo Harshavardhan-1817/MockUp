@@ -7,7 +7,7 @@
  *   - Playwright with Chromium. It is NOT in package.json on purpose. Install it once with
  *     `npm i -g playwright && npx playwright install chromium`, then set NODE_PATH="$(npm root -g)".
  *   - A Python with backend/requirements.txt installed: an active venv, or PYTHON=/path/to/python.
- * Starts and stops its own servers (ports 8391 and 5391). Exits 1 when a journey fails.
+ * Starts and stops its own servers (ports 8391, 8392 and 5391). Exits 1 when a journey fails.
  */
 const { spawn } = require('node:child_process')
 const path = require('node:path')
@@ -20,6 +20,7 @@ try { ({ chromium } = require('playwright')) } catch {
 }
 
 const API = 'http://localhost:8391'
+const OLD_API = 'http://localhost:8392' // the backend before follow-ups, resume and company questions
 const WEB = 'http://localhost:5391'
 const FRONTEND = path.join(__dirname, '..')
 const TOKEN_KEY = 'sb-ghmrevxqhyrfirtvyghq-auth-token'
@@ -67,13 +68,14 @@ async function open(browser) {
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   const button = (name) => page.getByRole('button', { name })
-  const question = (n) => page.getByText(`Question ${n} of 3`).waitFor()
+  const question = (n) => page.getByText(new RegExp(`Question ${n} of \\d`)).waitFor()
   return {
     context, page, errors, button, question,
-    setup: async () => {
+    setup: async ({ support = 'Practice', count = 3 } = {}) => {
       await page.goto(`${WEB}/setup`)
+      await page.getByRole('radio', { name: new RegExp(`^${support}`) }).check()
       await page.fill('#jd', JD)
-      await page.locator('#count').fill('3')
+      await page.locator('#count').fill(String(count))
       await button('Start interview').click()
       await question(1)
     },
@@ -90,6 +92,8 @@ async function open(browser) {
       await page.waitForTimeout(1200)
       await button('Done answering').click()
     },
+    followUp: (n) => page.locator('.rm-meta', { hasText: `Question ${n} of` }).filter({ hasText: 'Follow-up' }).waitFor(),
+    answers: () => page.evaluate(() => JSON.parse(localStorage.getItem('mockup:interview:u1')).answers),
     signInAsU2: async () => {
       await button('Sign out').click()
       await page.fill('#email', 'bala@example.com')
@@ -258,13 +262,186 @@ const journeys = {
     await dialog.getByRole('button', { name: 'Leave' }).click()
     await page.waitForURL('**/setup')
   },
+  'follow-up answered by typing, then by voice': async (s) => {
+    const { page } = s
+    await mode({ follow_up: 'always' })
+    const sent = []
+    page.on('request', r => { if (r.url().endsWith('/evaluate') && r.method() === 'POST') sent.push(r.postDataJSON()) })
+    await s.setup()
+    await s.type(1)
+    await s.followUp(1)
+    const quote = (await page.locator('.rm-said q').textContent()).trim()
+    assert.ok(ANSWER.includes(quote), `the quote is in the answer: ${quote}`)
+    await page.waitForTimeout(500)
+    assert.equal(sent.length, 0, 'the first answer waits for its follow-up')
+    await s.button('Type instead').click()
+    await page.fill('textarea', 'I measured it with the browser tools before and after.')
+    await s.button('Submit answer').dblclick()
+    await s.speak(2)
+    await s.followUp(2)
+    await s.button('Start answering').click()
+    await s.button('Done answering').waitFor()
+    await page.goBack() // asks first, like any other recording
+    await s.button('Stay here').click()
+    await page.waitForTimeout(1000)
+    await s.button('Done answering').click()
+    await page.getByText('Question 3 of 3').waitFor()
+    assert.equal((await s.answers()).length, 2, 'nothing was skipped by the double click')
+    await s.type(3)
+    await s.followUp(3) // the last question can have one too
+    await s.button('Skip follow-up').click()
+    await s.scorecard()
+    const { results } = (await history('u1'))[0]
+    assert.equal(results[0].follow_up.answer, 'I measured it with the browser tools before and after.')
+    assert.ok(results[1].follow_up.answer, 'the spoken follow-up was saved')
+    assert.equal(results[2].follow_up.answer, '')
+    assert.deepEqual(sent.map(b => !!b.follow_up), [true, true, false])
+  },
+  'follow-ups: three at most, none for a skipped or closing question': async (s) => {
+    await mode({ follow_up: 'always' })
+    await s.setup({ count: 7 })
+    await s.question(1)
+    await s.button('Skip question').click()
+    for (const n of [2, 3, 4]) {
+      await s.type(n)
+      await s.followUp(n)
+      await s.button('Skip follow-up').click()
+    }
+    for (const n of [5, 6, 7]) await s.type(n)
+    await s.scorecard()
+    const { questions, results } = (await history('u1'))[0]
+    assert.equal(questions[6].type, 'closing')
+    assert.deepEqual(results.map(r => !!r.follow_up), [false, true, true, true, false, false, false])
+  },
+  'follow-up is not asked for a closing question': async (s) => {
+    await mode({ follow_up: 'always' })
+    await s.setup({ count: 7 })
+    for (const n of [1, 2, 3, 4, 5]) {
+      await s.question(n)
+      await s.button('Skip question').click()
+    }
+    await s.type(6)
+    await s.followUp(6)
+    await s.button('Skip follow-up').click()
+    await s.type(7)
+    await s.scorecard()
+    const { questions, results } = (await history('u1'))[0]
+    assert.equal(questions[6].type, 'closing')
+    assert.equal(results[6].follow_up, undefined)
+  },
+  'follow-up survives a refresh and can be skipped': async (s) => {
+    const { page } = s
+    await mode({ follow_up: 'always', delay: { followup: 3 } })
+    await s.setup()
+    await s.type(1)
+    await page.getByText('Reading your answer').waitFor()
+    await page.reload() // while the interviewer is reading: asked once more
+    await s.followUp(1)
+    await s.button('Type instead').click()
+    await page.fill('textarea', 'It was slow because')
+    await page.reload()
+    await s.followUp(1)
+    assert.equal(await page.locator('textarea').inputValue(), 'It was slow because')
+    await page.fill('textarea', '')
+    await s.button('Skip follow-up').dblclick()
+    await s.question(2)
+    await mode({ follow_up: 'never', delay: { followup: 0 } })
+    await page.waitForTimeout(600)
+    assert.equal((await s.answers()).length, 1, 'one double click skips one thing')
+    await s.type(2)
+    await s.type(3)
+    await s.scorecard()
+    const { results } = (await history('u1'))[0]
+    assert.equal(results.length, 3)
+    assert.equal(results[0].follow_up.answer, '')
+    assert.equal(results[0].answer, ANSWER)
+  },
+  'follow-up slow or failing never holds the interview': async (s) => {
+    const { page } = s
+    await s.context.route('**/follow-up', r => (r.request().method() === 'POST' ? r.fulfill({ status: 503, json: { detail: 'Busy' }, headers: { 'access-control-allow-origin': '*' } }) : r.fallback()))
+    await s.setup()
+    await s.type(1)
+    await s.question(2)
+    await s.context.unroute('**/follow-up')
+    await s.context.route('**/follow-up', () => {}) // no reply at all
+    await s.type(2)
+    await page.getByText('Reading your answer').waitFor()
+    const from = Date.now()
+    await s.question(3)
+    assert.ok(Date.now() - from < 14000, 'moves on by itself')
+    await s.type(3)
+    await s.scorecard()
+    assert.equal((await s.scores()).length, 3)
+  },
+  'hints in practice mode are counted': async (s) => {
+    const { page } = s
+    await s.setup()
+    await s.button('Need a hint?').dblclick()
+    assert.equal(await page.locator('.rm-hints > ol > li').count(), 1, 'one at a time')
+    await s.button('Another hint').click()
+    await page.reload()
+    await s.question(1)
+    assert.equal(await page.locator('.rm-hints > ol > li').count(), 2, 'a refresh keeps them')
+    await s.button('Start answering').click()
+    await s.button('Done answering').waitFor()
+    assert.ok(await page.locator('.rm-hints > ol > li').first().isVisible(), 'readable while speaking')
+    await page.waitForTimeout(1000)
+    await s.button('Done answering').click()
+    await s.type(2)
+    await s.type(3)
+    await s.scorecard()
+    const { results } = (await history('u1'))[0]
+    assert.deepEqual(results.map(r => r.hints_used), [2, 0, 0])
+    assert.equal(results[0].session.support, 'practice')
+  },
+  'interview mode has no hints and no reasons': async (s) => {
+    const { page } = s
+    await s.setup({ support: 'Interview' })
+    for (const n of [1, 2, 3]) {
+      await s.question(n)
+      assert.equal(await s.button('Need a hint?').count(), 0)
+      assert.equal(await page.getByText('Why this question?').count(), 0)
+      await s.type(n)
+    }
+    await s.scorecard()
+    const { results } = (await history('u1'))[0]
+    assert.equal(results[0].hints_used, undefined)
+    assert.equal(results[0].session.support, 'interview')
+  },
+  'backend from before follow-ups': async (s) => {
+    let asked = 0
+    await s.context.route(url => url.href.startsWith(API), async (r) => {
+      if (r.request().url().endsWith('/follow-up') && r.request().method() === 'POST') asked++
+      await r.fulfill({ response: await r.fetch({ url: r.request().url().replace(API, OLD_API) }) })
+    })
+    await s.setup()
+    for (const n of [1, 2, 3]) await s.type(n)
+    await s.scorecard()
+    assert.equal((await s.scores()).length, 3)
+    assert.equal(asked, 1, 'asks once, then knows')
+  },
+  'users switch during a follow-up': async (s) => {
+    const { page } = s
+    await mode({ follow_up: 'always', delay: { followup: 4 } })
+    await s.setup()
+    await s.type(1)
+    await page.getByText('Reading your answer').waitFor()
+    await page.getByRole('link', { name: 'Leave' }).click()
+    await s.signInAsU2()
+    await page.waitForTimeout(4500) // the follow-up has arrived by now
+    await page.goto(`${WEB}/interview`)
+    await page.getByText('No interview is open').waitFor()
+    assert.equal(await page.evaluate(() => localStorage.getItem('mockup:interview:u2')), null)
+    assert.equal((await s.answers())[0].text, ANSWER, "u1's answer is kept for u1")
+  },
 }
 
 ;(async () => {
   const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
   const api = start(python, [path.join(FRONTEND, '../backend/tests/fake_server.py'), '--port', '8391'], { PYTHONDONTWRITEBYTECODE: '1' })
   const web = start(process.execPath, [path.join(FRONTEND, 'node_modules/vite/bin/vite.js'), '--port', '5391', '--strictPort'], { VITE_API_URL: API })
-  await Promise.all([up(`${API}/`, api), up(`${WEB}/`, web)])
+  const old = start(python, [path.join(FRONTEND, '../backend/tests/fake_server.py'), '--port', '8392', '--old'], { PYTHONDONTWRITEBYTECODE: '1' })
+  await Promise.all([up(`${API}/`, api), up(`${OLD_API}/`, old), up(`${WEB}/`, web)])
   const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] })
   const wanted = process.argv.slice(2)
   let failed = 0

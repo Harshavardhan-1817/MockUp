@@ -3,21 +3,39 @@ import { Link, useBlocker, useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from '../supabase'
 import { api } from '../lib/api'
 import { TYPE_LABELS } from '../lib/levels'
-import { MAX_CHARS, limitNote } from '../lib/limits'
+import { MAX_CHARS, countWords, limitNote } from '../lib/limits'
 import { own, owned } from '../lib/owned'
-import { getPref, openRoom, questionType, setPref } from '../lib/session'
+import { MAX_HINTS, getPref, minWords, openFollowUp, openRoom, questionType, setPref } from '../lib/session'
 import { canRecord, micError, openMic, record } from '../lib/recorder'
 import { canSpeak, speak } from '../lib/voice'
 import { Logo, Spinner } from '../components/ui'
 import './InterviewRoom.css'
 
 // Seconds allowed per spoken answer, by question type. Typing has no limit: it is much slower than speaking.
-const ANSWER_SECONDS = { intro: 90, behavioral: 120, technical: 180, closing: 60 }
+const ANSWER_SECONDS = { intro: 90, behavioral: 120, technical: 180, closing: 60, company: 90 }
+const FOLLOW_UP_SECONDS = 60
 const THINK_SECONDS = 30
-const minWords = (type) => (type === 'closing' ? 3 : 8) // the backend counts anything shorter as not answered
 
 const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-const countWords = (text) => (text.trim() ? text.trim().split(/\s+/).length : 0)
+// A follow-up is a turn of its own, so its screen never shares a key with the question before or after it.
+const turnOf = (session) => (openFollowUp(session) ? `${session.answers.length - 1}-follow-up` : `${session.currentQ}`)
+
+const STRUCTURE_TIPS = {
+  intro: 'Say who you are, then one thing you have built or done, then why this role fits you.',
+  technical: 'Start with your approach. Then say why you chose it, and give one example from your own work.',
+  behavioral: 'Use one real example. Say what the situation was, what you did yourself, and how it ended.',
+  closing: 'Ask one question about the team or the work, and say why you want to know.',
+  company: 'Say one or two things you know about the company. Then connect one of them to yourself.',
+}
+/** Up to three hints from what we already know about the question. One without data is left out. */
+function hintsFor(question, type) {
+  const points = (Array.isArray(question.ideal_answer_points) ? question.ideal_answer_points : []).filter(p => typeof p === 'string' && p.trim())
+  return [
+    { label: 'How to build your answer', text: STRUCTURE_TIPS[type] },
+    question.what_to_look_for && { label: 'What the interviewer listens for', text: question.what_to_look_for },
+    points.length > 0 && { label: 'Points a strong answer has', points },
+  ].filter(Boolean).slice(0, MAX_HINTS)
+}
 
 export default function InterviewRoom({ user }) {
   const { state, key } = useLocation()
@@ -26,7 +44,7 @@ export default function InterviewRoom({ user }) {
   const [room] = useState(() => openRoom(user.id, launch, key))
   const { session, active, waiting, offline, needLogin, elsewhere, finish, finishError, interview, offer } = useSyncExternalStore(room.subscribe, room.getState)
   // Arriving without questions means a refresh or the Resume button.
-  const [resumedAt] = useState(() => (launch?.questions ? null : session?.currentQ))
+  const [resumedAt] = useState(() => (launch?.questions || !session ? null : turnOf(session)))
   const [unsaved, setUnsaved] = useState(false)
   // Asks before every way out inside the app: links, the back button and the phone's back gesture.
   const blocker = useBlocker(unsaved)
@@ -93,7 +111,10 @@ export default function InterviewRoom({ user }) {
 
   const total = session.questions.length
   const scored = session.answers.filter(a => a.state === 'scored').length
-  const done = session.currentQ >= total
+  const turn = turnOf(session)
+  const asking = openFollowUp(session)
+  const now = asking ? asking.index : session.currentQ
+  const done = now >= total
   const leaving = unsaved && (blocker.state === 'blocked' ? { stay: blocker.reset, go: blocker.proceed }
     : signingIn && { stay: () => setSigningIn(false), go: signInAgain })
 
@@ -107,7 +128,7 @@ export default function InterviewRoom({ user }) {
       </header>
       {leaving && <LeaveDialog onStay={leaving.stay} onLeave={leaving.go} />}
       <ol className="rm-progress" aria-hidden="true">
-        {session.questions.map((_, i) => <li key={i} className={i < session.currentQ ? 'is-done' : i === session.currentQ ? 'is-now' : ''} />)}
+        {session.questions.map((_, i) => <li key={i} className={i < now ? 'is-done' : i === now ? 'is-now' : ''} />)}
       </ol>
 
       {needLogin && (
@@ -121,15 +142,20 @@ export default function InterviewRoom({ user }) {
         <Finish user={user} room={room} session={session} active={active} waiting={waiting} offline={offline} needLogin={needLogin} finish={finish} finishError={finishError} interview={interview} />
       ) : (
         <main className="rm-main">
-          <Stage
-            key={`${session.startedAt}-${session.currentQ}`}
-            room={room}
-            session={session}
-            resumed={resumedAt === session.currentQ}
-            setUnsaved={(value) => { setUnsaved(value); if (!value) setSigningIn(false) }}
-            micProblem={micProblem}
-            setMicProblem={setMicProblem}
-          />
+          {asking?.followUp.state === 'checking' ? (
+            <Checking key={`${session.startedAt}-${turn}-checking`} room={room} session={session} answer={asking} />
+          ) : (
+            <Stage
+              key={`${session.startedAt}-${turn}`}
+              room={room}
+              session={session}
+              main={asking}
+              resumed={resumedAt === turn}
+              setUnsaved={(value) => { setUnsaved(value); if (!value) setSigningIn(false) }}
+              micProblem={micProblem}
+              setMicProblem={setMicProblem}
+            />
+          )}
           <Camera />
         </main>
       )}
@@ -159,19 +185,84 @@ function LeaveDialog({ onStay, onLeave }) {
   )
 }
 
-/* One question, from reading it aloud to handing the answer over.
-   ready -> (thinking) -> opening -> recording -> transcribing -> next question
-   with review, failed and typing as the ways out when voice does not work. */
-function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }) {
-  const index = session.currentQ
+/** The interviewer reads the answer and may ask about it. The answer is already saved. */
+function Checking({ room, session, answer }) {
+  const statusRef = useRef(null)
+  const question = session.questions[answer.index]
+  useEffect(() => { statusRef.current?.focus() }, [])
+  return (
+    <>
+      <section className="rm-ask" aria-label="Question">
+        <TurnLabel session={session} index={answer.index} />
+        <h1 className={question.question.length > 170 ? 'is-long' : ''}>{question.question}</h1>
+      </section>
+      <section className="rm-answer" aria-label="Your answer">
+        <div className="rm-sheet">
+          <div className="rm-sheet-top"><span role="status" tabIndex={-1} ref={statusRef}>Reading your answer</span></div>
+          <p className="rm-words" tabIndex={0}>{answer.text}</p>
+        </div>
+      </section>
+      <div className="rm-dock" onClickCapture={ignoreDoubleClick}>
+        <p className="rm-wait"><Spinner label="Working" />Your answer is saved. The interviewer may ask about it.</p>
+        <button className="btn rm-quiet" onClick={() => room.stopChecking(answer.index)}>Move on now</button>
+      </div>
+    </>
+  )
+}
+
+function TurnLabel({ session, index, followUp = false }) {
   const question = session.questions[index]
   const type = questionType(question, session.type)
-  const limits = { thinking: THINK_SECONDS, recording: ANSWER_SECONDS[type] }
-  const fewest = minWords(type)
-  const answerTime = clock(ANSWER_SECONDS[type])
+  const skill = type !== 'company' && question.skill !== 'General' && question.skill // "Company: Company research" says it twice
+  return (
+    <p className="rm-meta">
+      <span>Question {index + 1} of {session.questions.length}</span>
+      <span>{followUp ? 'Follow-up' : <>{TYPE_LABELS[type]}{skill && `: ${skill}`}</>}</span>
+    </p>
+  )
+}
+
+function Hints({ hints, shown, onMore }) {
+  const lastRef = useRef(null)
+  const before = useRef(shown)
+  useEffect(() => {
+    if (shown > before.current) lastRef.current?.scrollIntoView({ block: 'nearest' })
+    before.current = shown
+  }, [shown])
+  return (
+    <div className="rm-hints" onClickCapture={ignoreDoubleClick}>
+      <ol aria-live="polite" aria-label="Hints">
+        {hints.slice(0, shown).map((hint, i) => (
+          <li key={hint.label} ref={i === shown - 1 ? lastRef : null}>
+            <b>{hint.label}</b>
+            {hint.points ? <ul>{hint.points.map((p, j) => <li key={j}>{p}</li>)}</ul> : <p>{hint.text}</p>}
+          </li>
+        ))}
+      </ol>
+      {shown < hints.length
+        ? <button className="btn rm-tool" onClick={onMore}>{shown ? 'Another hint' : 'Need a hint?'}<span className="rm-hint-count">{shown} of {hints.length} used</span></button>
+        : <p className="rm-small">That was the last hint. Now say it in your own words.</p>}
+    </div>
+  )
+}
+
+/* One question or follow-up, from reading it aloud to handing the answer over.
+   ready -> (thinking) -> opening -> recording -> transcribing -> next question
+   with review, failed and typing as the ways out when voice does not work. */
+function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicProblem }) {
+  const followUp = main?.followUp // `main` is the answer this follow-up is about
+  const index = main ? main.index : session.currentQ
+  const question = session.questions[index]
+  const type = questionType(question, session.type)
+  const asked = followUp ? followUp.question : question.question
+  const speakSeconds = followUp ? FOLLOW_UP_SECONDS : ANSWER_SECONDS[type]
+  const limits = { thinking: THINK_SECONDS, recording: speakSeconds }
+  const fewest = followUp ? 1 : minWords(type) // "About 40" can be a full answer to a follow-up
+  const hints = session.support === 'practice' && !followUp ? hintsFor(question, type) : []
+  const why = session.support !== 'interview' && !followUp && question.jd_reason
 
   const [phase, setPhase] = useState(() => (!session.draft ? 'ready' : session.draftDuration === null ? 'typing' : 'review'))
-  const [left, setLeft] = useState(ANSWER_SECONDS[type])
+  const [left, setLeft] = useState(speakSeconds)
   const [typedFor, setTypedFor] = useState(0) // seconds, only a guide
   const [text, setText] = useState(session.draft)
   const [spokenFor, setSpokenFor] = useState(session.draftDuration) // seconds of speech behind the text, null when typed
@@ -201,12 +292,12 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
 
   const readAloud = (atSpeed = speed) => {
     voiceRef.current?.stop()
-    voiceRef.current = speak(question.question, {
+    voiceRef.current = speak(asked, {
       speed: atSpeed,
       onEnd: (reason) => {
         setReading(false)
         if (reason === 'blocked') setNote(n => `${n} Press Replay to hear the question.`.trim())
-        if (reason === 'unavailable' && (index === 0 || resumed)) setNote(n => `${n} This browser can't read the question aloud, so read it on screen.`.trim())
+        if (reason === 'unavailable' && ((index === 0 && !followUp) || resumed)) setNote(n => `${n} This browser can't read the question aloud, so read it on screen.`.trim())
       },
     })
   }
@@ -336,7 +427,8 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
     turnRef.current++
     stopReading()
     move('sent')
-    room.submit(index, { text: answer, duration: seconds, typed: seconds === null })
+    const submit = followUp ? room.submitFollowUp : room.submit
+    submit(index, { text: answer, duration: seconds, typed: seconds === null })
   }
   const skip = () => send('', null)
 
@@ -385,16 +477,14 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
   const typeButton = (label, first) => (
     <button className={`btn ${first ? 'rm-primary' : 'rm-secondary'}`} ref={first ? primaryRef : null} onClick={startTyping}><Icon name="keyboard" />{label}</button>
   )
-  const skipButton = <button className="btn rm-quiet" onClick={skip}>Skip question</button>
+  const skipButton = <button className="btn rm-quiet" onClick={skip}>{followUp ? 'Skip follow-up' : 'Skip question'}</button>
 
   return (
     <>
-      <section className="rm-ask" aria-label="Question">
-        <p className="rm-meta">
-          <span>Question {index + 1} of {session.questions.length}</span>
-          <span>{TYPE_LABELS[type]}{question.skill && question.skill !== 'General' && `: ${question.skill}`}</span>
-        </p>
-        <h1 ref={headingRef} tabIndex={-1} className={question.question.length > 170 ? 'is-long' : ''}>{question.question}</h1>
+      <section className={`rm-ask${followUp ? ' is-follow-up' : ''}`} aria-label={followUp ? 'Follow-up question' : 'Question'}>
+        <TurnLabel session={session} index={index} followUp={!!followUp} />
+        {followUp?.quote && <p className="rm-said"><span>You said</span> <q>{followUp.quote}</q></p>}
+        <h1 ref={headingRef} tabIndex={-1} className={asked.length > 170 ? 'is-long' : ''}>{asked}</h1>
         <div className="rm-tools">
           {canSpeak() && (
             <>
@@ -414,8 +504,21 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
               </label>
             </>
           )}
-          {question.jd_reason && <details className="rm-why"><summary>Why this question?</summary><p>{question.jd_reason}</p></details>}
+          {why && (
+            <details className="rm-why">
+              <summary>Why this question?</summary>
+              <p>{question.source === 'resume' ? <>It comes from your resume: <q>{why}</q></> : why}</p>
+            </details>
+          )}
+          {followUp && (
+            <details className="rm-why">
+              <summary>Your first answer</summary>
+              <p>{question.question}</p>
+              <p>{main.text}</p>
+            </details>
+          )}
         </div>
+        {hints.length > 0 && <Hints hints={hints} shown={session.hints} onMore={() => room.showHint(index)} />}
       </section>
 
       <section className="rm-answer" aria-label="Your answer">
@@ -425,7 +528,7 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
             <span role="timer" className={timed && left <= 10 ? 'is-low' : ''}>
               {timed ? <>{clock(left)}<span className="rm-left"> left</span></> : writing && nearLimit ? <span className="rm-left">{text.length.toLocaleString('en-IN')} / {MAX_CHARS.toLocaleString('en-IN')}</span>
                 : phase === 'typing' ? <>{clock(typedFor)}<span className="rm-left"> so far</span></>
-                : waitingToAnswer && (micFirst ? `Up to ${answerTime}` : 'No time limit')}
+                : waitingToAnswer && (micFirst ? `Up to ${clock(speakSeconds)}` : 'No time limit')}
             </span>
           </div>
           {writing ? (
@@ -441,6 +544,7 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
             <PenLine mode={penMode} readLevel={readLevel}>
               {waitingToAnswer && !reading && (
                 <p>{phase === 'thinking' ? 'Pick one real example. Decide the result you will end on.'
+                  : followUp ? 'A short answer is enough. It is marked together with your first one. Skipping it costs nothing.'
                   : micFirst ? 'The clock starts when you do. Take a breath first.' : 'Take your time. There is no limit when you type.'}</p>
               )}
             </PenLine>
@@ -475,7 +579,7 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
         {phase === 'ready' && (
           <>
             {micFirst ? recordButton('Start answering', true) : typeButton('Type my answer', true)}
-            {micFirst && <button className="btn rm-secondary" onClick={() => { stopReading(); move('thinking', ['ready']) }}>Think for {THINK_SECONDS} s</button>}
+            {micFirst && !followUp && <button className="btn rm-secondary" onClick={() => { stopReading(); move('thinking', ['ready']) }}>Think for {THINK_SECONDS} s</button>}
             {micFirst ? typeButton('Type instead', false) : voiceWorks && recordButton('Try the microphone', false)}
             {skipButton}
           </>
@@ -487,8 +591,8 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
             {typeButton('Type instead', false)}
           </>
         )}
-        {phase === 'recording' && <button className="btn rm-primary" ref={primaryRef} onClick={finishRecording}><Icon name="stop" />Done answering</button>}
-        {phase === 'transcribing' && <p className="rm-wait"><Spinner label="Working" />Next question in a moment. Scoring happens in the background.</p>}
+        {phase === 'recording' && <button className="btn rm-primary" ref={primaryRef} onClick={finishRecording}><Icon name="stop" />Done answering<span className="rm-dock-time" aria-hidden="true">{clock(left)}</span></button>}
+        {phase === 'transcribing' && <p className="rm-wait"><Spinner label="Working" />One moment. Scoring happens in the background.</p>}
         {phase === 'failed' && (
           <>
             {!micFirst && typeButton('Type my answer', true)}

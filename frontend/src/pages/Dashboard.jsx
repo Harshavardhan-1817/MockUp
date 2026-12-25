@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../lib/api'
 import { TYPE_LABELS, LEVEL_NAMES } from '../lib/levels'
-import { interviewTitle, overallScore, shortDate } from '../lib/results'
+import { interviewTitle, overallScore, prefillFrom, readSession, shortDate } from '../lib/results'
 import { signOut } from '../lib/authErrors'
 import { own } from '../lib/owned'
 import { clearSession, loadSession } from '../lib/session'
@@ -118,15 +118,12 @@ export default function Dashboard({ user }) {
 function Row({ row: { id, interview, score, title, date }, user }) {
   const count = interview.questions?.length || interview.results?.length || 0
   const facts = [
+    readSession(interview).company_name,
     TYPE_LABELS[interview.interview_type],
     LEVEL_NAMES[interview.difficulty],
     count > 0 && `${count} ${count === 1 ? 'question' : 'questions'}`,
     date,
   ].filter(Boolean)
-  const prefill = {
-    jd: interview.job_description, type: interview.interview_type,
-    difficulty: interview.difficulty, role_name: interview.role_name,
-  }
   return (
     <li>
       <div className="db-role">
@@ -137,7 +134,7 @@ function Row({ row: { id, interview, score, title, date }, user }) {
         {score !== null && <b>{score.toFixed(1)}<span className="sr-only"> out of 10</span></b>}
         <LevelChip score={score} />
       </div>
-      <Link className="btn btn-outline" to="/setup" state={own(user, { prefill })} aria-label={`Practise again: ${title}`}>Practise again</Link>
+      <Link className="btn btn-outline" to="/setup" state={own(user, { prefill: prefillFrom(interview) })} aria-label={`Practise again: ${title}`}>Practise again</Link>
     </li>
   )
 }

@@ -6,7 +6,6 @@
 .ma-notes li { display: flex; gap: 10px; break-inside: avoid; font-size: .96rem; }
 .ma-n { color: var(--red); font-weight: 700; }
 .ma-notes p { min-width: 0; overflow-wrap: anywhere; }
-.ma-loose { margin-top: 16px; }
 @media (min-width: 860px) {
   .ma-noted { grid-template-columns: minmax(0, 1fr) 250px; gap: 24px; }
   .ma-notes { padding-top: 8px; }

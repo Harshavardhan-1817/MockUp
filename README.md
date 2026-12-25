@@ -9,6 +9,10 @@ The demo runs on a free server that sleeps when nobody is using it. The first re
 ## What it does
 
 - Writes questions from the job description: introduction, technical, behavioral and closing. Choose technical, behavioral or mixed, a level, and how many.
+- Asks about your own work if you add a resume (PDF or pasted text). Such a question only counts as a resume question when the words it is based on are really in your resume. If none came back, you are told before you start.
+- Asks one question about the company if you add its name. If you also paste its About page, your answer is compared with that text. Nothing is looked up on the internet.
+- May ask a follow-up when an answer is vague, about something you said. At most 3 per interview, and you can skip them without losing marks.
+- Offers two modes. Practice has up to 3 hints per question, which never change the score. Interview has no hints.
 - Lets you answer out loud in any modern browser, or by typing. Spoken answers have a time limit, typed ones don't. Recordings are turned into text on the server with Whisper.
 - Marks every answer against a fixed checklist and quotes your own words as evidence.
 - Shows your marked answer, what to fix first, a next step, and your answer rewritten. The AI is told to leave facts you didn't mention as [brackets], and the code replaces new numbers and many new names. Check the rewrite before you use it.
@@ -22,11 +26,22 @@ The demo runs on a free server that sleeps when nobody is using it. The first re
 2. The AI marks each item as missing, partly covered or covered, and must quote your words. The code checks the quote against your answer. An invented quote earns nothing, and a careless copy can't earn full marks.
 3. The score out of 10 is calculated in code from those marks and fixed weights. The AI never picks the number.
 
+A follow-up answer is marked together with the first one, so it can add to your marks. A quote has to come from one of the two answers. A skipped follow-up is ignored.
+
+For the company question, "matches the page" and "the page says something else" are only shown with real words from both you and the page. The AI is told that a fact missing from the page is not an error. It judges how the two compare, so it can be wrong. Without About page text, facts are not checked.
+
 Only what you say counts. Camera, voice and accent are never scored. Speaking pace and filler words are shown as tips and don't change the score.
 
 A blank or very short answer scores 0. Very short means under 8 words, or under 3 when it is your turn to ask the questions. If scoring fails, the answer is shown as "Not scored" and left out of the average. It is never turned into a zero.
 
 The AI can still misjudge an answer, which is why every mark comes with its reason.
+
+## Your resume
+
+- The text is kept in your browser until you remove it or sign out. Signing out removes every resume stored in that browser.
+- A PDF (up to 5 MB, first 6 pages) is read on the server without AI and is not kept. Scans can't be read, so paste the text instead.
+- To write questions, the text is sent to the server and from there to Groq. Email addresses, phone numbers and links are taken out first where the code recognises them. It can miss unusual ones, and your name is not removed.
+- The resume itself is not saved in your account. The questions are, together with the resume lines they are based on.
 
 ## Built with
 
@@ -34,7 +49,7 @@ The AI can still misjudge an answer, which is why every mark comes with its reas
 | --- | --- |
 | Frontend | React, Vite, React Router, hosted on Vercel |
 | Backend | FastAPI on Python 3.10, hosted on Render |
-| AI | Groq: GPT-OSS for questions and marking, Whisper for speech |
+| AI | Groq: GPT-OSS for questions, follow-ups and marking, Whisper for speech |
 | Login and storage | Supabase |
 
 ## Run it on your computer
@@ -90,17 +105,20 @@ npm run dev                     # http://localhost:5173
 | `SUPABASE_KEY` | backend | yes | |
 | `GROQ_QUESTION_MODEL` | backend | no | `openai/gpt-oss-120b` |
 | `GROQ_EVAL_MODEL` | backend | no | `openai/gpt-oss-120b` |
+| `GROQ_FOLLOWUP_MODEL` | backend | no | `openai/gpt-oss-20b` |
 | `GROQ_STT_MODEL` | backend | no | `whisper-large-v3-turbo` |
 | `VITE_API_URL` | frontend | no | `http://localhost:8000` |
+
+Follow-ups use a smaller model because the student is waiting, and because it has its own rate limit at Groq.
 
 The frontend's Supabase project is set in `frontend/src/supabase.js`. It must be the same project the backend uses. `backend/sql/interviews_rls.sql` holds the database access rules, with instructions at the top.
 
 ## Deploying
 
 1. **Prepare the database rules.** Run steps 1 and 2 of `backend/sql/interviews_rls.sql` in Supabase. They show the current rules and add ones that let students reach their own interviews.
-2. **Deploy the frontend.** It also works with the older 2.0 backend: questions, scoring and saving work, and voice answers ask the student to type instead.
-3. **Deploy the backend.** The older frontend does not work with backend 3.0, because it sends no login.
-4. **Lock the database.** Run steps 3 to 5 of the same file. Not earlier: with an older backend, saving and loading would stop working. The file includes a check and an undo.
+2. **Deploy the frontend.** It also works with the older 2.0 backend: questions, scoring and saving work, and voice answers ask the student to type instead. With backend 3.0 everything works except resume, company and follow-up questions, and the setup page says so when you ask for resume or company questions.
+3. **Deploy the backend.** Install the new requirements (3.1 adds `pypdf` to read PDFs). No new setting is required and the database does not change. The 3.0 frontend works with backend 3.1. Frontends older than 3.0 don't work with backend 3.0 or newer, because they send no login.
+4. **Lock the database.** Run steps 3 to 5 of the same file, if you haven't already. Not earlier: with an older backend, saving and loading would stop working. The file includes a check and an undo.
 
 ## Checks
 
@@ -113,7 +131,7 @@ The backend tests need no keys or network. `npm run e2e` runs the main journeys 
 
 ## Working on it with Claude Code
 
-`CLAUDE.md` holds the project rules, most of them learned from mistakes. `/ship <what to build>` runs the full workflow: split the work, build it with `worker` agents, check it with a `verifier`, score it with a `judge`, and save new lessons with a `memory-keeper`. The agents are in `.claude/agents/`. The API contract is in `docs/API.md` and is updated before the code.
+`CLAUDE.md` holds the project rules, most of them learned from mistakes. `/ship <what to build>` runs the full workflow: split the work, build it with `worker` agents, check it with a `verifier`, score it with a `judge`, and save new lessons with a `memory-keeper`. The agents are in `.claude/agents/`. The API contract is in `docs/API.md`, with every endpoint including the new `/resume/read` and `/follow-up`, and is updated before the code.
 
 ## Why I built this
 
