@@ -408,3 +408,9 @@ def test_tidied_quotes_still_match(quote, answer, found):
 ])
 def test_more_invented_facts(improved, answer, strict, expected):
     assert evaluate.remove_invented_facts(improved, answer, strict_names=strict) == expected
+
+
+def test_a_half_invented_quote_earns_nothing(monkeypatch):
+    answer = "In my college project I built a REST API in Python because the team needed it and it worked well"
+    llm = ScriptedLLM(marked("technical", mark=1, evidence="I built a REST API for the hospital team using Django"))
+    assert score(monkeypatch, llm, answer, "technical")["final_score"] == 0

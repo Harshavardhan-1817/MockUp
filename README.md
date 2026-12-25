@@ -11,7 +11,7 @@ The demo runs on a free server that sleeps when nobody is using it. The first re
 - Writes questions from the job description: introduction, technical, behavioral and closing. Choose technical, behavioral or mixed, a level, and how many.
 - Lets you answer out loud in any modern browser, or by typing. Spoken answers have a time limit, typed ones don't. Recordings are turned into text on the server with Whisper.
 - Marks every answer against a fixed checklist and quotes your own words as evidence.
-- Shows your marked answer, what to fix first, a next step, and your answer rewritten. Facts you didn't mention are left as [brackets] for you to fill in.
+- Shows your marked answer, what to fix first, a next step, and your answer rewritten. The AI is told to leave facts you didn't mention as [brackets], and the code replaces new numbers and many new names. Check the rewrite before you use it.
 - Keeps an unfinished interview if you refresh or lose your connection.
 - Saves past interviews, shows your scores over time, and lets you retry the same questions or get new ones.
 - Prints a scorecard cleanly, so you can save it as a PDF.
@@ -19,7 +19,7 @@ The demo runs on a free server that sleeps when nobody is using it. The first re
 ## How scoring works
 
 1. Each question type has its own checklist, for example "Your own actions" and "Result" for behavioral questions.
-2. The AI marks each item as missing, partly covered or covered, and must quote your words. The code checks the quote against your answer. If it isn't there, the mark goes down.
+2. The AI marks each item as missing, partly covered or covered, and must quote your words. The code checks the quote against your answer. An invented quote earns nothing, and a careless copy can't earn full marks.
 3. The score out of 10 is calculated in code from those marks and fixed weights. The AI never picks the number.
 
 Only what you say counts. Camera, voice and accent are never scored. Speaking pace and filler words are shown as tips and don't change the score.

@@ -353,7 +353,7 @@ function Question({ r, n }) {
           <details>
             <summary>Your answer, improved</summary>
             <p className="sc-improved"><Brackets text={r.improved_answer} /></p>
-            {r.improved_answer.includes('[') && <p className="hint">Words in [brackets] are facts only you know. Fill them in with what really happened.</p>}
+            <p className="hint">An AI wrote this from your answer, so keep only what is true.{r.improved_answer.includes('[') && ' Words in [brackets] are facts only you know. Fill them in with what really happened.'}</p>
           </details>
         )}
         {!r.improved_answer && r.old.ideal && (

@@ -279,9 +279,9 @@ def find_quote(quote: str, answer: str, min_words: int = MIN_QUOTE_WORDS) -> str
 
 
 def _mostly_said(quote: str, answer: str) -> bool:
-    """At least half of the quote's words are somewhere in the answer: a careless copy, not an invention."""
+    """Nearly all of the quote's words are in the answer: a careless copy, not an invention."""
     q, said = [w.key for w in _plain(quote)], {w.key for w in _plain(answer)}
-    return bool(q) and sum(k in said for k in q) * 2 >= len(q)
+    return bool(q) and sum(k in said for k in q) >= 0.8 * len(q)
 
 
 def delivery_stats(answer: str, duration_sec, q_type: str, typed: bool) -> dict:

@@ -53,7 +53,7 @@ export default function Landing({ user }) {
           <div className="wrap lp-split">
             <div className="lp-text">
               <h2>How the 6.5 was worked out</h2>
-              <p>Every type of question has a fixed checklist. The AI ticks each point as covered, partly covered or missing, and has to quote your own words to give you credit. If the quote isn’t in your answer, the mark goes down.</p>
+              <p>Every type of question has a fixed checklist. The AI ticks each point as covered, partly covered or missing, and has to quote your own words to give you credit. We check each quote against your answer, and an invented one earns nothing.</p>
               <p>The score is then added up from the checklist. The AI never picks a number.</p>
               <ul className="lp-rules">
                 <li><b>Only what you say counts.</b> Your camera, voice and accent are never scored.</li>
@@ -75,7 +75,7 @@ export default function Landing({ user }) {
             <ol className="lp-steps">
               <li><b>Paste the job description.</b> Pick technical, behavioral or mixed, and your level.</li>
               <li><b>Answer one question at a time.</b> Speak in any modern browser, or type if you can’t talk right now.</li>
-              <li><b>Read your marked answers.</b> See what to fix first, and your own answer rewritten. Gaps are left in [brackets] for facts only you know.</li>
+              <li><b>Read your marked answers.</b> See what to fix first, and your own answer rewritten. Keep what is true, and fill in the [brackets] with facts only you know.</li>
               <li><b>Try again.</b> Old results stay on your dashboard, so you can reopen them or practise the same role again.</li>
             </ol>
           </div>

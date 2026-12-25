@@ -449,10 +449,10 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
         <p className="sr-only" aria-live="polite">{timed && left > 0 && (left <= 10 ? '10 seconds left' : left <= 30 && phase !== 'thinking' ? '30 seconds left' : '')}</p>
 
         <div className="rm-notes">
-          {phase === 'failed' && <Problem>We couldn&apos;t write down your answer. {note}</Problem>}
-          {phase !== 'failed' && note && <p className="rm-note" role="status">{note}</p>}
-          {micProblem && ['ready', 'typing', 'review', 'failed'].includes(phase) && <Problem>{micProblem}</Problem>}
-          {phase === 'recording' && silent && <Problem>We can&apos;t hear you. Check your microphone.</Problem>}
+          {phase === 'failed' && <Note bad>We couldn&apos;t write down your answer. {note}</Note>}
+          {phase !== 'failed' && note && <Note key={note}>{note}</Note>}
+          {micProblem && ['ready', 'typing', 'review', 'failed'].includes(phase) && <Note bad>{micProblem}</Note>}
+          {phase === 'recording' && silent && <Note bad>We can&apos;t hear you. Check your microphone.</Note>}
           {!voiceWorks && phase === 'ready' && <p className="rm-note">This browser can&apos;t record sound, so type your answers.</p>}
           {writing && (
             <p className="rm-small">
@@ -518,10 +518,10 @@ function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }
 }
 
 /** Comes into view by itself: on a phone it can start below the buttons. */
-function Problem({ children }) {
+function Note({ bad = false, children }) {
   const ref = useRef(null)
   useEffect(() => { ref.current.scrollIntoView({ block: 'nearest' }) }, [])
-  return <p className="rm-note is-bad" role="alert" ref={ref}>{children}</p>
+  return <p className={`rm-note${bad ? ' is-bad' : ''}`} role={bad ? 'alert' : 'status'} ref={ref}>{children}</p>
 }
 
 // Every step puts its main button in the same place, so the second half of a
