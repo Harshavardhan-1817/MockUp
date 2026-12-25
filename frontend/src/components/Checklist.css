@@ -9,4 +9,5 @@
 .ck-note { font-size: .94rem; color: var(--ink-2); overflow-wrap: anywhere; }
 .ck-present svg, .ck-present .ck-line span { color: var(--green); }
 .ck-partial svg, .ck-partial .ck-line span { color: var(--amber); }
+.ck-none svg, .ck-none .ck-line span { color: var(--ink-2); }
 .ck-missing svg, .ck-missing .ck-line span { color: var(--red); }

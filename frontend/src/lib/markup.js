@@ -43,13 +43,15 @@ export function findQuote(answer, quote) {
 }
 
 /**
- * Splits an answer into plain and marked pieces.
+ * Splits answers (the first one, and the follow-up if there was one) into plain and
+ * marked pieces. A quote is marked in the first answer that holds it.
  * Joining every segment's text always gives the original answer back.
- * Returns { segments: [{text, kind?, n?}], notes: [{n, kind, index}] } where `index`
- * points into the strengths or fixes list the note came from.
+ * Returns { parts: [segments of each answer], notes: [{n, part, kind, index}] } where a segment
+ * is {text, kind?, n?}, notes are numbered once across all answers, `part` says which answer
+ * a note is on, and `index` points into the strengths or fixes list it came from.
  */
-export function markUp(answer, { strengths = [], fixes = [], max = 3 } = {}) {
-  const text = String(answer ?? '')
+export function markUp(answers, { strengths = [], fixes = [], max = 3 } = {}) {
+  const texts = answers.map(a => String(a ?? ''))
   // Take turns, so one strength and the most important fix always come first.
   const queue = []
   for (let i = 0; i < Math.max(strengths.length, fixes.length); i++) {
@@ -61,18 +63,24 @@ export function markUp(answer, { strengths = [], fixes = [], max = 3 } = {}) {
   for (const { kind, index, item } of queue) {
     if (placed.length >= max) break
     if (!item.quote || item.verified === false) continue
-    const spot = findQuote(text, item.quote).find(s => placed.every(p => s.end <= p.start || s.start >= p.end))
-    if (spot) placed.push({ ...spot, kind, index })
+    for (let part = 0; part < texts.length; part++) {
+      const spot = findQuote(texts[part], item.quote).find(s => placed.every(p => p.part !== part || s.end <= p.start || s.start >= p.end))
+      if (spot) { placed.push({ ...spot, part, kind, index }); break }
+    }
   }
-  placed.sort((a, b) => a.start - b.start)
+  placed.sort((a, b) => a.part - b.part || a.start - b.start)
+  placed.forEach((p, i) => { p.n = i + 1 })
 
-  const segments = []
-  let at = 0
-  placed.forEach((p, i) => {
-    if (p.start > at) segments.push({ text: text.slice(at, p.start) })
-    segments.push({ text: text.slice(p.start, p.end), kind: p.kind, n: i + 1 })
-    at = p.end
+  const parts = texts.map((text, part) => {
+    const segments = []
+    let at = 0
+    for (const p of placed.filter(x => x.part === part)) {
+      if (p.start > at) segments.push({ text: text.slice(at, p.start) })
+      segments.push({ text: text.slice(p.start, p.end), kind: p.kind, n: p.n })
+      at = p.end
+    }
+    if (at < text.length) segments.push({ text: text.slice(at) })
+    return segments
   })
-  if (at < text.length) segments.push({ text: text.slice(at) })
-  return { segments, notes: placed.map((p, i) => ({ n: i + 1, kind: p.kind, index: p.index })) }
+  return { parts, notes: placed.map(({ n, part, kind, index }) => ({ n, part, kind, index })) }
 }

@@ -1,4 +1,5 @@
 import { supabase } from '../supabase'
+import { clearAllResumes } from './resume'
 
 // Supabase login errors, in words a student can act on.
 const MESSAGES = {
@@ -24,11 +25,13 @@ export function authErrorText(error) {
   return 'Something went wrong while signing you in. Please try again.'
 }
 
-/** Signs out on this device. Returns '' or a message: Supabase keeps the login when it can't be reached. */
+/** Signs out on this device and removes the resume from it. Returns '' or a message: Supabase keeps the login when it can't be reached. */
 export async function signOut() {
   try {
     const { error } = await supabase.auth.signOut({ scope: 'local' })
-    return error ? "We couldn't sign you out. Check your internet connection and try again." : ''
+    if (error) return "We couldn't sign you out. Check your internet connection and try again."
+    clearAllResumes()
+    return ''
   } catch {
     return "We couldn't sign you out. Check your internet connection and try again."
   }

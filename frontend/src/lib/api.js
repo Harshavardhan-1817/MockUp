@@ -62,6 +62,18 @@ export const api = {
       throw e
     })
   },
+  /** Text of a PDF resume: {text, shortened}. */
+  readResume: (owner, file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request(owner, { method: 'post', url: '/resume/read', data: form }).catch(e => {
+      // Backends before 3.1 cannot read files, and ignore the resume in /questions/generate.
+      if (e.status === 404 || e.status === 405) throw new ApiError("Resume questions aren't ready on the server yet. You can start without them.", e.status)
+      throw e
+    })
+  },
+  /** {question, quote}, or null when there is nothing to ask. Throws only when it could not be asked at all. */
+  followUp: (owner, body) => request(owner, { method: 'post', url: '/follow-up', data: body, timeout: 12000 }).then(d => (d?.follow_up?.question ? d.follow_up : null)),
   evaluate: (owner, body) => request(owner, { method: 'post', url: '/evaluate', data: body }),
   summary: (owner, body) => request(owner, { method: 'post', url: '/evaluate/summary', data: body }),
   /** Gives the id of the saved interview. */
