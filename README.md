@@ -1,182 +1,130 @@
-# MOCKUP
+# MockUp
 
-MockUp is an AI-powered mock interview platform built to help students and job seekers practice interviews in a more realistic way.
+Practise the interview for a job you actually want. Paste a job description, answer the questions by voice or typing, and get your own answers back marked: good phrases highlighted, weak ones underlined, and a clear note on what to fix first.
 
-Instead of solving random interview questions from websites, users can paste an actual job description, choose the interview type and difficulty, and go through a live interview experience with AI-generated questions, voice interaction, speech recognition, and detailed feedback.
+**Live demo:** https://trymockup.vercel.app/
 
-The goal behind this project was to create something that feels closer to a real interview rather than a simple quiz app.
+The demo runs on a free server that sleeps when nobody is using it. The first request can take up to a minute.
 
-Live Demo: https://trymockup.vercel.app/
+## What it does
 
-What it does
-Generates interview questions from a job description
-Supports technical, behavioral, and mixed interviews
-AI reads questions aloud
-Users answer using voice
-Converts speech to text in real time
-Evaluates answers against a fixed rubric per question type, with quoted evidence from your answer
-Gives detailed feedback and scoring
-Saves interview history and previous attempts
-Allows users to retake past interviews
-Tech Stack
-Frontend
-React + Vite
-Framer Motion
-React Router
-Axios
-Supabase Auth
-Web Speech API
-Backend
-FastAPI
-Python
-LangChain
-Groq API
-Sentence Transformers
-Database
-Supabase PostgreSQL
-pgvector
-How the interview flow works
-User pastes a job description
-AI extracts the role
-Questions are generated based on the role and interview type
-AI reads each question aloud
-User answers verbally
-Speech recognition converts answers into text
-Backend evaluates the response
-Final scorecard is generated with feedback
-Interview gets saved to the dashboard
-Features
-AI Question Generation
+- Writes questions from the job description: introduction, technical, behavioral and closing. Choose technical, behavioral or mixed, a level, and how many.
+- Lets you answer out loud in any modern browser, or by typing. Spoken answers have a time limit, typed ones don't. Recordings are turned into text on the server with Whisper.
+- Marks every answer against a fixed checklist and quotes your own words as evidence.
+- Shows your marked answer, what to fix first, a next step, and your answer rewritten. The AI is told to leave facts you didn't mention as [brackets], and the code replaces new numbers and many new names. Check the rewrite before you use it.
+- Keeps an unfinished interview if you refresh or lose your connection.
+- Saves past interviews, shows your scores over time, and lets you retry the same questions or get new ones.
+- Prints a scorecard cleanly, so you can save it as a PDF.
 
-Questions are dynamically generated from the provided job description instead of using fixed question banks.
+## How scoring works
 
-Voice-Based Interview Experience
+1. Each question type has its own checklist, for example "Your own actions" and "Result" for behavioral questions.
+2. The AI marks each item as missing, partly covered or covered, and must quote your words. The code checks the quote against your answer. An invented quote earns nothing, and a careless copy can't earn full marks.
+3. The score out of 10 is calculated in code from those marks and fixed weights. The AI never picks the number.
 
-The app uses speech synthesis and speech recognition to create a more natural interview flow.
+Only what you say counts. Camera, voice and accent are never scored. Speaking pace and filler words are shown as tips and don't change the score.
 
-Rubric-Based Evaluation
+A blank or very short answer scores 0. Very short means under 8 words, or under 3 when it is your turn to ask the questions. If scoring fails, the answer is shown as "Not scored" and left out of the average. It is never turned into a zero.
 
-Each question type (intro, technical, behavioral, closing) has a fixed checklist rubric.
-The AI marks each item missing / partial / present and must quote your own words as evidence; quotes are checked against your transcript.
-The score is computed from the rubric only. Blank answers score 0. Speaking pace and filler words are shown as separate coaching.
-Feedback includes what worked, the two most important fixes, a next step, your answer rewritten, and a session summary.
+The AI can still misjudge an answer, which is why every mark comes with its reason.
 
-Dashboard & History
+## Built with
 
-Users can:
+| Part | Tools |
+| --- | --- |
+| Frontend | React, Vite, React Router, hosted on Vercel |
+| Backend | FastAPI on Python 3.10, hosted on Render |
+| AI | Groq: GPT-OSS for questions and marking, Whisper for speech |
+| Login and storage | Supabase |
 
-View previous interviews
-Track scores
-Retake interviews
-Monitor progress
-## Project Structure
+## Run it on your computer
 
-1. Backend
-   - app/
-     - auth.py
-     - database.py
-     - evaluate.py
-     - questions.py
-     - rag.py
-     - seed_benchmarks.py
-   - main.py
-   - .env
+You need Python 3.10 and Node.js 22.12 or newer (20.19 also works).
 
-2. Frontend
-   - src/
-     - pages/
-     - App.jsx
-     - supabase.js
-     - index.css
+### Without any keys
 
-3. README.md
-Running the project locally
-Backend
+The fake server runs the real API with the AI and database replaced by stand-ins.
+
+```bash
 cd backend
-
 python -m venv venv
-
-venv\Scripts\activate
-
+source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
+python tests/fake_server.py     # http://localhost:8000
+```
 
-py -3.10 -m uvicorn main:app --reload
+This is for development and automated tests: it accepts only test logins, described at the top of the file.
 
-Backend runs on:
+### With real keys
 
-https://mockup-backend1.onrender.com
+Create `backend/.env`:
 
-Frontend
-cd frontend
-
-npm install
-
-npm run dev
-
-Frontend runs on:
-
-https://vercel.com/harshavardhan-1817s-projects/mockup
-
-Environment Variables
-
-
-SUPABASE_URL=
-
-SUPABASE_KEY=
-
+```
 GROQ_API_KEY=
+SUPABASE_URL=
+SUPABASE_KEY=
+```
 
-Optional (defaults shown):
+Then start the backend from the `backend` folder:
 
-GROQ_QUESTION_MODEL=openai/gpt-oss-20b
+```bash
+uvicorn main:app --reload       # http://localhost:8000
+```
 
-GROQ_EVAL_MODEL=openai/gpt-oss-120b
+### Frontend
 
-GROQ_REASONING_EFFORT=low
+In a second terminal:
 
-Current Status
+```bash
+cd frontend
+npm install
+npm run dev                     # http://localhost:5173
+```
 
-Working features:
+### Settings
 
-Authentication
-AI question generation
-Voice interaction
-Speech-to-text
-AI evaluation
-Interview history
-Dashboard
-Retake flow
+| Variable | Where | Needed | Default |
+| --- | --- | --- | --- |
+| `GROQ_API_KEY` | backend | yes | |
+| `SUPABASE_URL` | backend | yes | |
+| `SUPABASE_KEY` | backend | yes | |
+| `GROQ_QUESTION_MODEL` | backend | no | `openai/gpt-oss-120b` |
+| `GROQ_EVAL_MODEL` | backend | no | `openai/gpt-oss-120b` |
+| `GROQ_STT_MODEL` | backend | no | `whisper-large-v3-turbo` |
+| `VITE_API_URL` | frontend | no | `http://localhost:8000` |
 
-Still improving:
+The frontend's Supabase project is set in `frontend/src/supabase.js`. It must be the same project the backend uses. `backend/sql/interviews_rls.sql` holds the database access rules, with instructions at the top.
 
-Mobile responsiveness
-PDF export
-Coding interview mode
-Progress analytics
-Better UI polish
-Why I built this
+## Deploying
+
+1. **Prepare the database rules.** Run steps 1 and 2 of `backend/sql/interviews_rls.sql` in Supabase. They show the current rules and add ones that let students reach their own interviews.
+2. **Deploy the frontend.** It also works with the older 2.0 backend: questions, scoring and saving work, and voice answers ask the student to type instead.
+3. **Deploy the backend.** The older frontend does not work with backend 3.0, because it sends no login.
+4. **Lock the database.** Run steps 3 to 5 of the same file. Not earlier: with an older backend, saving and loading would stop working. The file includes a check and an undo.
+
+## Checks
+
+```bash
+cd backend && pip install -r requirements-dev.txt && python -m pytest tests -q
+cd frontend && npm run lint && npm run build && npm run e2e
+```
+
+The backend tests need no keys or network. `npm run e2e` runs the main journeys in a real browser and needs Playwright, see the top of `frontend/e2e/journeys.cjs`.
+
+## Working on it with Claude Code
+
+`CLAUDE.md` holds the project rules, most of them learned from mistakes. `/ship <what to build>` runs the full workflow: split the work, build it with `worker` agents, check it with a `verifier`, score it with a `judge`, and save new lessons with a `memory-keeper`. The agents are in `.claude/agents/`. The API contract is in `docs/API.md` and is updated before the code.
+
+## Why I built this
 
 Most interview prep platforms either feel too generic or too static.
 
-I wanted to build something that feels more interactive and closer to an actual interview experience while also giving useful feedback instead of just showing correct answers.
+I wanted to build something that feels more interactive and closer to an actual interview, and that gives useful feedback instead of just showing correct answers.
 
-This project also helped me explore:
+It also helped me explore AI integrations, voice APIs and full-stack development.
 
-AI integrations
-RAG systems
-Full-stack development
-Voice APIs
-Vector search
-Real-time workflows
-Future Plans
-Add coding interview support
-Add live analytics and charts
-Improve evaluation accuracy
-Add resume-based interviews
-Improve mobile UI
-Deploy backend fully for production use
-Feedback
+## Feedback
 
-If you have suggestions or ideas for improvement, feel free to open an issue or contribute.
+Ideas and bug reports are welcome. Please open an issue.
 
-Built by Harsha.
+Built by Harsha

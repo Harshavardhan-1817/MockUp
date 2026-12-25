@@ -1,0 +1,17 @@
+.chart { position: relative; width: 100%; min-width: 0; }
+.chart svg, .chart svg * { transition: none !important; }
+.chart svg { display: block; max-width: 100%; }
+.chart-grid { stroke: var(--rule); }
+.chart-goal { stroke: var(--ink-3); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.chart-axis { fill: var(--ink-3); font-size: 13px; }
+.chart-value, .chart-axis { paint-order: stroke; stroke: var(--sheet); stroke-width: 5px; stroke-linejoin: round; }
+.chart-value { fill: var(--ink); font-size: 14px; font-weight: 650; }
+.chart-line { fill: none; stroke: var(--pen); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-dot { fill: var(--pen); stroke: var(--sheet); stroke-width: 2; }
+.chart-hit { fill: transparent; }
+.chart a { cursor: pointer; }
+.chart a:focus-visible { outline: none; }
+.chart a:focus-visible .chart-dot { stroke: var(--ink); stroke-width: 3; }
+.chart-tip { position: absolute; z-index: 2; width: max-content; max-width: 190px; transform: translate(-50%, calc(-100% - 14px)); display: grid; padding: 8px 12px; background: var(--ink); color: #fff; border-radius: 8px; font-size: .86rem; line-height: 1.4; pointer-events: none; }
+.chart-tip-below { transform: translate(-50%, 14px); }
+.chart-tip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

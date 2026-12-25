@@ -1,0 +1,13 @@
+.mark-ring { position: relative; display: inline-grid; place-items: center; flex-shrink: 0; width: 76px; height: 54px; }
+.mark-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.mark-ring path { fill: none; stroke: var(--red); stroke-width: 2; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.mark-ring .hand { position: relative; font-size: 1.6rem; line-height: 1; padding-top: 5px; }
+.mark-lg { width: 148px; height: 104px; }
+.mark-lg .hand { font-size: 3.4rem; padding-top: 10px; }
+.mark-lg path { stroke-width: 2.5; }
+@media (prefers-reduced-motion: no-preference) {
+  .mark-draw path { stroke-dasharray: 1; animation: mark-draw .7s 2.9s ease-out both; }
+  .mark-draw .hand { animation: mark-in .3s 2.7s both; }
+}
+@keyframes mark-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes mark-in { from { opacity: 0; } }

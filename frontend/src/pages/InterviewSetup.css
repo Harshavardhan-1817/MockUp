@@ -1,0 +1,43 @@
+.su { padding-top: 40px; padding-bottom: 64px; }
+.su-lead { margin: 10px 0 28px; color: var(--ink-2); font-size: 1.06rem; }
+.su-gap { margin-bottom: 18px; }
+.su-jd { min-height: 200px; }
+.su-bad { color: var(--red); }
+.su-warn { color: var(--amber); }
+.su-good { color: var(--green); font-weight: 600; }
+.su-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+
+.su-choices { border: 0; margin-bottom: 24px; min-width: 0; }
+.su-choices legend { margin-bottom: 8px; }
+.su-options { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.su-option { position: relative; cursor: pointer; }
+.su-option input { position: absolute; top: 16px; left: 14px; width: 18px; height: 18px; accent-color: var(--pen); }
+.su-option > span { display: grid; align-content: start; gap: 2px; height: 100%; padding: 12px 14px 12px 42px; background: var(--sheet); border: 1.5px solid var(--rule-strong); border-radius: var(--r); }
+.su-option:hover > span { border-color: var(--pen); }
+.su-option input:checked + span { border-color: var(--pen); background: var(--pen-tint); }
+.su-option input:focus-visible { outline: none; }
+.su-option input:focus-visible + span { outline: 3px solid var(--pen); outline-offset: 2px; }
+.su-option strong { font-weight: 600; }
+.su-option small { font-size: .88rem; line-height: 1.4; color: var(--ink-2); }
+
+.su-slider { display: flex; align-items: center; gap: 16px; }
+.su-slider input { flex: 1; min-width: 0; height: 44px; accent-color: var(--pen); cursor: pointer; }
+.su-slider output { font-family: var(--display); font-weight: 700; font-size: 1.6rem; min-width: 1.4em; text-align: right; font-variant-numeric: tabular-nums; }
+
+.su-mic { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 16px; align-items: center; padding: 16px 0; margin-bottom: 22px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+.su-level { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--rule); overflow: hidden; }
+.su-level span { display: block; height: 100%; background: var(--pen); transform-origin: left; transform: scaleX(0); transition: transform .08s linear; }
+.su-server { display: flex; align-items: center; gap: 12px; }
+.su-server .spinner { color: var(--pen); }
+.su-after { margin-top: 12px; text-align: center; }
+
+.su-unfinished { display: grid; gap: 8px; }
+.su-unfinished h1 { font-size: clamp(1.6rem, 4vw, 2.1rem); }
+.su-role { font-weight: 600; font-size: 1.1rem; margin-top: 6px; }
+
+@media (max-width: 640px) {
+  .su { padding-top: 24px; }
+  .su-options { grid-template-columns: 1fr; gap: 8px; }
+  .su-mic { grid-template-columns: 1fr; }
+  .su-mic .btn { width: 100%; }
+}

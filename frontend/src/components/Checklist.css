@@ -1,0 +1,12 @@
+.ck { list-style: none; }
+.ck li { display: flex; gap: 12px; padding: 11px 0; border-top: 1px solid var(--rule); break-inside: avoid; }
+.ck li:first-child { border-top: 0; }
+.ck svg { width: 20px; height: 20px; flex-shrink: 0; margin-top: 2px; }
+.ck path { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.ck li > div { min-width: 0; flex: 1; }
+.ck-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.ck-line span { font-size: .9rem; font-weight: 600; }
+.ck-note { font-size: .94rem; color: var(--ink-2); overflow-wrap: anywhere; }
+.ck-present svg, .ck-present .ck-line span { color: var(--green); }
+.ck-partial svg, .ck-partial .ck-line span { color: var(--amber); }
+.ck-missing svg, .ck-missing .ck-line span { color: var(--red); }

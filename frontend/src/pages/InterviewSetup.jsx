@@ -1,141 +1,258 @@
-import API_BASE from '../config' 
-import { useState } from 'react'
-import { useNavigate, useLocation } from 'react-router-dom'
-import { motion } from 'framer-motion'
-import axios from 'axios'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { api } from '../lib/api'
+import { LEVEL_NAMES, TYPE_LABELS } from '../lib/levels'
+import { clearSession, loadSession } from '../lib/session'
+import { MAX_CHARS, limitNote } from '../lib/limits'
+import { own, owned } from '../lib/owned'
+import { canRecord, micError, openMic } from '../lib/recorder'
+import { Spinner, TopBar } from '../components/ui'
+import './InterviewSetup.css'
+
+const TYPES = [
+  ['behavioral', 'Behavioral', 'How you work, using examples from your life'],
+  ['technical', 'Technical', 'The skills this job asks for'],
+  ['mixed', 'Mixed', 'Some of both, like most first rounds'],
+]
+const LEVELS = [
+  ['fresher', 'Fresher', 'Student or first job'],
+  ['mid', 'Mid-level', 'A few years of work'],
+  ['senior', 'Senior', 'You lead people or projects'],
+]
+// Minutes per question, from a short answer to one that uses the full time.
+const MINUTES = { behavioral: [1.5, 2.5], technical: [1.5, 3.5], mixed: [1.5, 3] }
+const SHORT_JD = 30
+
+const pick = (options, value, fallback) => (options.some(([id]) => id === value) ? value : fallback)
 
 export default function InterviewSetup({ user }) {
   const navigate = useNavigate()
-  const location = useLocation()
-  const prefill = location.state?.prefill
+  const prefill = owned(user, useLocation().state)?.prefill
+  const [unfinished] = useState(() => loadSession(user.id))
+  const [startNew, setStartNew] = useState(false)
 
-  const [jd, setJd] = useState(prefill?.jd || '')
-  const [type, setType] = useState(prefill?.type || 'behavioral')
-  const [difficulty, setDifficulty] = useState(prefill?.difficulty || 'fresher')
+  const [jd, setJd] = useState((prefill?.jd || '').slice(0, MAX_CHARS))
+  const [type, setType] = useState(() => pick(TYPES, prefill?.type, 'behavioral'))
+  const [difficulty, setDifficulty] = useState(() => pick(LEVELS, prefill?.difficulty, 'fresher'))
   const [count, setCount] = useState(5)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [generic, setGeneric] = useState(null)
+  const [missingJd, setMissingJd] = useState(false)
+  const [general, setGeneral] = useState(null)
+  const [server, setServer] = useState('') // '', 'waking' or 'down'
 
-  const handleStart = async () => {
-    if (!jd.trim()) { setError('Please paste a job description'); return }
-    setLoading(true)
-    setError('')
-    try {
-      setGeneric(null)
-      const res = await axios.post(`${API_BASE}/questions/generate`, {
-        job_description: jd, interview_type: type, difficulty, count
-      })
-      if (res.data.tailored === false) {
-        // Don't silently start with generic questions: let the student choose.
-        setGeneric(res.data)
-      } else {
-        launch(res.data)
-      }
-    } catch(e) {
-      setError('Failed to generate questions. Make sure your backend is running.')
-    }
-    setLoading(false)
+  const busyRef = useRef(false)
+  const mountedRef = useRef(false)
+  const jdRef = useRef(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    let over = false
+    const slow = setTimeout(() => setServer('waking'), 3000)
+    api.wake().then(ok => {
+      clearTimeout(slow)
+      if (!over) setServer(ok ? '' : 'down')
+    })
+    return () => { over = true; mountedRef.current = false; clearTimeout(slow) }
+  }, [])
+
+  const words = jd.trim() ? jd.trim().split(/\s+/).length : 0
+  const jdLimit = limitNote(jd.length)
+  const [least, most] = MINUTES[type].map(m => Math.round(m * count))
+
+  const launch = (data) => {
+    clearSession(user.id)
+    navigate('/interview', {
+      state: own(user, { questions: data.questions, role_name: data.role_name || prefill?.role_name || '', jd_profile: data.jd_profile || null, jd, type, difficulty }),
+    })
   }
 
-  const launch = (data) => navigate('/interview', {
-    state: { questions: data.questions, role_name: data.role_name || 'Interview Session', jd_profile: data.jd_profile || null, jd, type, difficulty, user_id: user.id }
-  })
+  const start = async (e) => {
+    e?.preventDefault()
+    if (busyRef.current) return
+    if (!words) { setMissingJd(true); jdRef.current?.focus(); return }
+    busyRef.current = true
+    setLoading(true)
+    setError('')
+    setGeneral(null)
+    try {
+      const data = await api.generateQuestions(user.id, { job_description: jd, interview_type: type, difficulty, count })
+      if (!mountedRef.current) return
+      if (!data?.questions?.length) setError("We didn't get any questions back. Please try again.")
+      else if (data.tailored === false) setGeneral(data) // the student decides, we don't swap them in quietly
+      else launch(data)
+    } catch (err) {
+      if (mountedRef.current) setError(err.message)
+    } finally {
+      busyRef.current = false
+      if (mountedRef.current) setLoading(false)
+    }
+  }
 
   return (
-    <div style={{ minHeight: '100vh', background: '#FFFBF5', fontFamily: 'Inter,sans-serif', color: '#1C1917' }}>
-      <nav style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 40px', borderBottom: '1px solid #E7E5E4', background: 'rgba(255,251,245,0.95)', backdropFilter: 'blur(12px)', position: 'sticky', top: 0, zIndex: 100 }}>
-        <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: '-0.5px', cursor: 'pointer' }} onClick={() => navigate('/dashboard')}>
-          Mock<span style={{ color: '#059669' }}>Up</span>
-        </div>
-        <button onClick={() => navigate('/dashboard')} style={{ padding: '8px 16px', background: 'transparent', border: '1px solid #E7E5E4', borderRadius: 8, color: '#78716C', fontSize: 13, cursor: 'pointer' }}>← Dashboard</button>
-      </nav>
+    <div className="page">
+      <TopBar home="/dashboard"><Link className="btn btn-quiet" to="/dashboard">Dashboard</Link></TopBar>
+      <main className="wrap wrap-narrow su">
+        {unfinished && !startNew ? (
+          <Unfinished session={unfinished} onResume={() => navigate('/interview')} onStartNew={() => setStartNew(true)} />
+        ) : (
+          <>
+            <h1>Set up your interview</h1>
+            <p className="su-lead">Paste the job you want. Your questions come from what it asks for.</p>
+            {prefill?.role_name && <p className="notice su-gap">Practising again for {prefill.role_name}. Change anything you like.</p>}
 
-      <div style={{ maxWidth: 680, margin: '0 auto', padding: '60px 40px' }}>
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
-
-          {prefill && (
-            <div style={{ background: '#ECFDF5', border: '1px solid #6EE7B7', borderRadius: 10, padding: '12px 16px', marginBottom: 28, display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span>🔄</span>
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 600, color: '#065F46' }}>Retaking: {prefill.role_name || 'Previous interview'}</div>
-                <div style={{ fontSize: 12, color: '#78716C' }}>JD and settings pre-filled — edit if needed</div>
+            <form onSubmit={start} noValidate>
+              <div className="field">
+                <label htmlFor="jd">Job description</label>
+                <textarea
+                  id="jd" ref={jdRef} className="input su-jd" value={jd} maxLength={MAX_CHARS} rows={9} aria-describedby="jd-hint" aria-invalid={missingJd}
+                  onChange={(e) => { setJd(e.target.value); setMissingJd(false) }}
+                  placeholder="Paste everything: responsibilities, skills and requirements."
+                />
+                <p id="jd-hint" className="hint" role="status">
+                  {missingJd ? <span className="su-bad">Paste a job description first. Any job post you would apply to works.</span>
+                    : !words ? 'From LinkedIn, Naukri, a college placement notice or anywhere else.'
+                      : words < SHORT_JD ? <span className="su-warn">{words} {words === 1 ? 'word' : 'words'}. Paste the full job description for better questions.</span>
+                        : <>{words} words{jdLimit && <span className="su-warn"> ({jdLimit})</span>}</>}
+                </p>
               </div>
-            </div>
-          )}
 
-          <h1 style={{ fontSize: 34, fontWeight: 800, marginBottom: 8, letterSpacing: '-1px' }}>Set up interview</h1>
-          <p style={{ color: '#78716C', fontSize: 15, marginBottom: 40 }}>Paste a job description and configure your session.</p>
+              <Choices legend="Interview type" name="type" options={TYPES} value={type} onChange={setType} />
+              <Choices legend="Level" name="level" options={LEVELS} value={difficulty} onChange={setDifficulty} />
 
-          <div style={{ marginBottom: 28 }}>
-            <label style={lbl}>Job description <span style={{ color: '#059669' }}>*</span></label>
-            <textarea value={jd} onChange={e => setJd(e.target.value)}
-              placeholder="Paste the full job description here — the more detail, the more accurate your questions..."
-              style={{ width: '100%', padding: '14px', background: '#fff', border: '1px solid #E7E5E4', borderRadius: 10, color: '#1C1917', fontSize: 14, boxSizing: 'border-box', fontFamily: 'Inter,sans-serif', resize: 'vertical', height: 200, lineHeight: 1.7, outline: 'none', transition: 'border-color 0.2s' }}
-              onFocus={e => e.target.style.borderColor = '#059669'}
-              onBlur={e => e.target.style.borderColor = '#E7E5E4'} />
-            {jd.length > 0 && <div style={{ fontSize: 11, color: '#A8A29E', marginTop: 4 }}>{jd.split(' ').filter(w => w).length} words</div>}
-          </div>
-
-          <div style={{ marginBottom: 28 }}>
-            <label style={lbl}>Interview type</label>
-            <div style={{ display: 'flex', gap: 10 }}>
-              {[['behavioral', '🧠', 'Behavioral'], ['technical', '💻', 'Technical'], ['mixed', '⚡', 'Mixed']].map(([val, icon, label]) => (
-                <motion.button key={val} whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={() => setType(val)}
-                  style={{ flex: 1, padding: '14px 10px', background: type === val ? '#059669' : '#fff', border: type === val ? '1px solid #059669' : '1px solid #E7E5E4', borderRadius: 10, color: type === val ? '#fff' : '#78716C', fontSize: 14, fontWeight: type === val ? 600 : 400, cursor: 'pointer', transition: 'all 0.15s' }}>
-                  {icon} {label}
-                </motion.button>
-              ))}
-            </div>
-          </div>
-
-          <div style={{ marginBottom: 28 }}>
-            <label style={lbl}>Difficulty level</label>
-            <div style={{ display: 'flex', gap: 10 }}>
-              {[['fresher', '🌱', 'Fresher'], ['mid', '🔥', 'Mid-level'], ['senior', '🚀', 'Senior']].map(([val, icon, label]) => (
-                <motion.button key={val} whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={() => setDifficulty(val)}
-                  style={{ flex: 1, padding: '14px 10px', background: difficulty === val ? '#059669' : '#fff', border: difficulty === val ? '1px solid #059669' : '1px solid #E7E5E4', borderRadius: 10, color: difficulty === val ? '#fff' : '#78716C', fontSize: 14, fontWeight: difficulty === val ? 600 : 400, cursor: 'pointer', transition: 'all 0.15s', textAlign: 'center' }}>
-                  {icon} {label}
-                </motion.button>
-              ))}
-            </div>
-          </div>
-
-          <div style={{ marginBottom: 40 }}>
-            <label style={lbl}>Number of questions: <span style={{ color: '#059669', fontWeight: 700 }}>{count}</span></label>
-            <input type="range" min={3} max={10} value={count} onChange={e => setCount(Number(e.target.value))}
-              style={{ width: '100%', accentColor: '#059669', cursor: 'pointer' }} />
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#A8A29E', marginTop: 6 }}>
-              <span>3 — quick session</span><span>10 — full interview</span>
-            </div>
-          </div>
-
-          {generic && (
-            <div style={{ background: '#FEF3C7', border: '1px solid #FCD34D', borderRadius: 8, padding: '12px 14px', fontSize: 13, color: '#92400E', marginBottom: 20 }}>
-              <div style={{ marginBottom: 10 }}>We couldn't build questions from this job description right now (the AI service didn't respond properly). You can try again, or practise with general questions instead.</div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button onClick={handleStart} style={{ padding: '8px 14px', background: '#059669', border: 'none', borderRadius: 8, color: '#fff', fontWeight: 600, cursor: 'pointer' }}>Try again</button>
-                <button onClick={() => launch(generic)} style={{ padding: '8px 14px', background: '#fff', border: '1px solid #D6D3D1', borderRadius: 8, color: '#57534E', cursor: 'pointer' }}>Use general questions</button>
+              <div className="field su-count">
+                <label htmlFor="count">Number of questions</label>
+                <div className="su-slider">
+                  <input id="count" type="range" min={3} max={10} value={count} onChange={(e) => setCount(Number(e.target.value))} aria-valuetext={`${count} questions, about ${least} to ${most} minutes`} />
+                  <output htmlFor="count">{count}</output>
+                </div>
+                <p className="hint">About {least} to {most} minutes. You can leave and come back to it.</p>
               </div>
-            </div>
-          )}
 
-          {error && <div style={{ background: '#FEE2E2', border: '1px solid #FECACA', borderRadius: 8, padding: '10px 14px', fontSize: 13, color: '#991B1B', marginBottom: 20 }}>{error}</div>}
+              <MicCheck />
 
-          <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={handleStart} disabled={loading}
-            style={{ width: '100%', padding: '16px', background: loading ? '#E7E5E4' : '#059669', border: 'none', borderRadius: 10, color: loading ? '#A8A29E' : '#fff', fontSize: 16, fontWeight: 700, cursor: loading ? 'not-allowed' : 'pointer', transition: 'all 0.2s' }}>
-            {loading ? (
-              <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10 }}>
-                <span style={{ width: 16, height: 16, border: '2px solid #D1D5DB', borderTop: '2px solid #A8A29E', borderRadius: '50%', animation: 'spin 0.7s linear infinite', display: 'inline-block' }} />
-                Generating questions...
-              </span>
-            ) : 'Launch Mock Interview →'}
-          </motion.button>
-        </motion.div>
-      </div>
-      <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+              {server === 'waking' && <p className="notice su-gap su-server" role="status"><Spinner label="Waking" />The server is waking up. It is a free one, so this can take up to a minute.</p>}
+              {server === 'down' && <p className="notice notice-warn su-gap" role="status">We can&apos;t reach the server right now. Check your connection, then try starting anyway.</p>}
+              {error && <p className="notice notice-bad su-gap" role="alert">{error}</p>}
+              {general && (
+                <div className="notice notice-warn su-gap" role="alert">
+                  <p>We couldn&apos;t build questions from this job description just now. Try again, or practise with general questions that are not about this job.</p>
+                  <div className="su-row">
+                    <button type="submit" className="btn btn-primary">Try again</button>
+                    <button type="button" className="btn btn-outline" onClick={() => launch(general)}>Use general questions</button>
+                  </div>
+                </div>
+              )}
+
+              {!general && (
+                <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={loading}>
+                  {loading ? <><Spinner label="Loading" />Writing your questions</> : 'Start interview'}
+                </button>
+              )}
+              <p className="hint su-after" role="status">{loading ? 'Reading the job description. This can take a little while, so keep this page open.' : 'You can answer by voice or by typing.'}</p>
+            </form>
+          </>
+        )}
+      </main>
     </div>
   )
 }
 
-const lbl = { display: 'block', fontSize: 12, color: '#78716C', marginBottom: 10, fontWeight: 500, textTransform: 'uppercase', letterSpacing: '0.06em' }
+function Unfinished({ session, onResume, onStartNew }) {
+  const total = session.questions.length
+  const answered = session.currentQ
+  return (
+    <section className="sheet su-unfinished">
+      <h1>You have an unfinished interview</h1>
+      <p className="su-role">{session.role_name || 'Interview'}</p>
+      <p>
+        {TYPE_LABELS[session.type]}, {LEVEL_NAMES[session.difficulty]}.{' '}
+        {answered >= total ? 'You answered every question, but the results were not saved yet.'
+          : answered ? `You answered ${answered} of ${total} questions.` : `${total} questions, none answered yet.`}
+      </p>
+      <div className="su-row">
+        <button className="btn btn-primary btn-lg" onClick={onResume}>{answered >= total ? 'Finish it' : 'Resume'}</button>
+        <button className="btn btn-outline btn-lg" onClick={onStartNew}>Start new</button>
+      </div>
+      <p className="hint">Starting a new interview replaces this one.</p>
+    </section>
+  )
+}
+
+function Choices({ legend, name, options, value, onChange }) {
+  return (
+    <fieldset className="su-choices">
+      <legend className="legend">{legend}</legend>
+      <div className="su-options">
+        {options.map(([id, title, detail]) => (
+          <label key={id} className="su-option">
+            <input type="radio" name={name} value={id} checked={value === id} onChange={() => onChange(id)} />
+            <span><strong>{title}</strong><small>{detail}</small></span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  )
+}
+
+function MicCheck() {
+  const [state, setState] = useState('off') // off, opening, on
+  const [heard, setHeard] = useState(false)
+  const [silent, setSilent] = useState(false)
+  const [error, setError] = useState('')
+  const micRef = useRef(null)
+  const barRef = useRef(null)
+  const goneRef = useRef(false)
+
+  useEffect(() => {
+    goneRef.current = false
+    return () => { goneRef.current = true; micRef.current?.close() }
+  }, [])
+
+  useEffect(() => {
+    if (state !== 'on') return
+    const tick = setInterval(() => {
+      const mic = micRef.current
+      if (barRef.current) barRef.current.style.transform = `scaleX(${mic.level()})`
+      if (mic.heard) setHeard(true)
+      setSilent(mic.silentFor(5))
+    }, 60)
+    return () => clearInterval(tick)
+  }, [state])
+
+  const check = async () => {
+    setError('')
+    setHeard(false)
+    setState('opening')
+    try {
+      const mic = await openMic()
+      if (goneRef.current) { mic.close(); return }
+      micRef.current = mic
+      setState('on')
+    } catch (err) {
+      setError(micError(err).replace('type your answer', 'type your answers'))
+      setState('off')
+    }
+  }
+  const stop = () => { micRef.current?.close(); micRef.current = null; setState('off') }
+
+  if (!canRecord()) return <p className="notice su-gap">This browser can&apos;t record sound. You can still type your answers.</p>
+
+  return (
+    <div className="su-mic">
+      <div>
+        <p className="legend">Microphone</p>
+        <p className={`hint ${error || (silent && !heard) ? 'su-bad' : heard ? 'su-good' : ''}`} role="status">
+          {error || (state === 'opening' ? 'Allow the microphone if your browser asks.'
+            : heard ? 'We can hear you.'
+              : state === 'on' ? (silent ? "We can't hear you. Check your microphone." : 'Say a few words.')
+                : 'Check that it works before you start.')}
+        </p>
+      </div>
+      <button type="button" className="btn btn-outline" onClick={state === 'on' ? stop : check} disabled={state === 'opening'}>
+        {state === 'on' ? 'Stop' : heard ? 'Check again' : 'Check microphone'}
+      </button>
+      {state === 'on' && <div className="su-level" aria-hidden="true"><span ref={barRef} /></div>}
+    </div>
+  )
+}

@@ -1,0 +1,78 @@
+// Finds a quote inside the student's answer so it can be highlighted.
+// Forgiving about case, punctuation, quote marks and spacing, strict about
+// words: if the words are not there in that order, nothing is marked.
+
+// A word, a number (3.5 and 1,000 stay whole), plus endings that carry meaning (C++, C#, 40%).
+const WORD = /\p{N}+(?:[.,]\p{N}+)*%?(?![\p{L}\p{M}])|[\p{L}\p{M}\p{N}]+(?:['’‘ʼ`´][\p{L}\p{M}]+)*[+#]*/gu
+
+function words(text) {
+  return [...String(text ?? '').matchAll(WORD)].map(m => ({
+    key: m[0].normalize('NFKC').toLowerCase().replace(/['’‘ʼ`´%]/g, '').replace(/(\d),(?=\d)/g, '$1'),
+    start: m.index,
+    end: m.index + m[0].length,
+  }))
+}
+
+function occurrences(needle, hay) {
+  const found = []
+  for (let i = 0; i + needle.length <= hay.length; i++) {
+    if (needle.every((w, j) => w.key === hay[i + j].key)) {
+      found.push({ start: hay[i].start, end: hay[i + needle.length - 1].end })
+    }
+  }
+  return found
+}
+
+/** Every place the quote appears in the answer, as [{start, end}]. Empty when it is not there. */
+export function findQuote(answer, quote) {
+  const hay = words(answer)
+  const needle = words(quote)
+  if (!needle.length) return []
+  const whole = occurrences(needle, hay)
+  // One word that appears many times could point anywhere, so leave it unmarked.
+  if (needle.length === 1) return whole.length === 1 ? whole : []
+  if (whole.length) return whole
+  // "I built ... using Flask": mark the longest part that really is in the answer.
+  const parts = String(quote).split(/\.{3,}|…/).map(words).filter(p => p.length >= 3)
+  if (!/\.{3,}|…/.test(String(quote))) return []
+  for (const part of parts.sort((a, b) => b.length - a.length)) {
+    const hits = occurrences(part, hay)
+    if (hits.length) return hits
+  }
+  return []
+}
+
+/**
+ * Splits an answer into plain and marked pieces.
+ * Joining every segment's text always gives the original answer back.
+ * Returns { segments: [{text, kind?, n?}], notes: [{n, kind, index}] } where `index`
+ * points into the strengths or fixes list the note came from.
+ */
+export function markUp(answer, { strengths = [], fixes = [], max = 3 } = {}) {
+  const text = String(answer ?? '')
+  // Take turns, so one strength and the most important fix always come first.
+  const queue = []
+  for (let i = 0; i < Math.max(strengths.length, fixes.length); i++) {
+    if (strengths[i]) queue.push({ kind: 'good', index: i, item: strengths[i] })
+    if (fixes[i]) queue.push({ kind: 'fix', index: i, item: fixes[i] })
+  }
+
+  const placed = []
+  for (const { kind, index, item } of queue) {
+    if (placed.length >= max) break
+    if (!item.quote || item.verified === false) continue
+    const spot = findQuote(text, item.quote).find(s => placed.every(p => s.end <= p.start || s.start >= p.end))
+    if (spot) placed.push({ ...spot, kind, index })
+  }
+  placed.sort((a, b) => a.start - b.start)
+
+  const segments = []
+  let at = 0
+  placed.forEach((p, i) => {
+    if (p.start > at) segments.push({ text: text.slice(at, p.start) })
+    segments.push({ text: text.slice(p.start, p.end), kind: p.kind, n: i + 1 })
+    at = p.end
+  })
+  if (at < text.length) segments.push({ text: text.slice(at) })
+  return { segments, notes: placed.map((p, i) => ({ n: i + 1, kind: p.kind, index: p.index })) }
+}
