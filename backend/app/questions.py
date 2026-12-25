@@ -21,7 +21,7 @@ from langchain_groq import ChatGroq
 
 from app.evaluate import find_quote
 from app.llm_json import AIError, invoke_json
-from app.resume import remove_contacts
+from app.resume import clean_text, remove_contacts
 from app.words import normalize, words
 
 load_dotenv()
@@ -383,7 +383,7 @@ def _list(value) -> list:
 def generate_interview(jd: str, interview_type: str, difficulty: str, count: int,
                        resume: str = "", company_name: str = "") -> dict:
     """Return {"role", "must_have_skills", ..., "questions": [...]}."""
-    resume = remove_contacts(resume).strip()  # a pasted one still has them, and the AI does not need them
+    resume = remove_contacts(clean_text(resume)).strip()  # a pasted one still has them, and the AI does not need them
     company_name = clean_company_name(company_name)
     slots = plan_slots(interview_type, count, bool(resume), bool(company_name))
     plan = [_company_question(company_name) if s == "company" else None for s in slots]  # one per slot, in order

@@ -60,4 +60,4 @@ Out: `{"interview": interview}`; 404 when it does not exist or belongs to someon
 - `results[0].session = {client_id, summary, must_have_skills[], support (practice|interview), company_name}` = session-level data, kept here because the table has no column for it. Older rows do not have it.
 
 ## Deploying
-Deploy the frontend first, then the backend. The frontend works with 3.0 (no resume, company or follow-up questions, and it says so) and the 3.0 frontend works with 3.1. Between 2.0 and 3.x: The new frontend works with the 2.0 backend (typing instead of voice); the old frontend does not work with the 3.0 backend, because it sends no login. The database rules in `backend/sql/interviews_rls.sql` have steps before and after; see the README.
+Deploy the frontend first, then the backend. The current frontend works with older backends and says what is missing: with 3.0 there are no resume, company or follow-up questions, with 2.0 also no voice. The 3.0 frontend works with the 3.1 backend. The 2.0 frontend does not work with 3.x, because it sends no login. The database rules in `backend/sql/interviews_rls.sql` have steps before and after; see the README.

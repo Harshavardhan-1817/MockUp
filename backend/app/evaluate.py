@@ -490,12 +490,14 @@ def _find_on_page(quote: str, about: str) -> str:
 def _verdict_fits(verdict: str, quote: str, page_quote: str) -> bool:
     """False when the two texts themselves speak against the AI's verdict."""
     said, page = ({w.key for w in _plain(t)} for t in (quote, page_quote))
+    same_sense = bool(said & NEGATIONS) == bool(page & NEGATIONS)
     if verdict == "matches":
+        if not same_sense:
+            return False  # "they store card numbers" next to "we do not store card numbers"
         numbers, page_numbers = _numbers(quote), _numbers(page_quote)
         if len(page) == 1 and not page <= said:
             return False  # one word that the student did not say backs up nothing
         return not (numbers - page_numbers and page_numbers - numbers)
-    same_sense = bool(said & NEGATIONS) == bool(page & NEGATIONS)
     return not (same_sense and (said <= page or page <= said))  # nothing in it differs
 
 

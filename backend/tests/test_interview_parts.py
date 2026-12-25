@@ -297,6 +297,7 @@ SPOKEN = ("So um Zoho is based in Chennai and it was founded in 1998 I think, or
     ("it was founded in 1998", "1996", "differs", True),
     ("around hundred million users", "100 million users", "matches", True),
     ("They make Zoho CRM", "Zoho CRM", "matches", True),
+    ("They store customer card numbers", "We do not store customer card numbers", "matches", False),
     ("Zoho is based in Chennai", "Chennai", "matches", True),
     ("They took external funding", "never raised external funding", "differs", True),
     ("They took external funding", "external funding", "matches", False),  # no number or name
@@ -393,3 +394,8 @@ def test_the_old_fake(client, mode):
     assert all("source" not in q for q in asked) and {q["type"] for q in asked} == {"intro", "technical", "behavioral"}
     mode(reset=True)
     assert client.get("/").json()["version"] == "3.1"
+
+
+def test_pasted_resume_loses_contacts_with_unusual_spaces():
+    from app.resume import clean_text, remove_contacts
+    assert "98123" not in remove_contacts(clean_text("Asha +91\u00a098123\u00a045670 Built an app"))

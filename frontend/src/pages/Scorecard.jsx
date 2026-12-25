@@ -136,7 +136,7 @@ function Card({ interview, unsaved, user }) {
         {!unsaved && <Link className="btn btn-outline" to="/setup" state={own(user, { prefill: prefillFrom(interview) })}>New questions</Link>}
         <button className="btn btn-quiet" onClick={() => window.print()}>Print or save as PDF</button>
         {!unsaved && questions?.some?.(q => q?.type === 'company') && (
-          <p className="hint">A retry can’t check your facts about the company, because we don’t keep the About page text.</p>
+          <p className="hint">A retry can’t check your facts about the company, because we don’t keep the whole About page text.</p>
         )}
       </div>
 

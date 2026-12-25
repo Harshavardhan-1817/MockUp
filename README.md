@@ -17,7 +17,7 @@ The demo runs on a free server that sleeps when nobody is using it. The first re
 - Marks every answer against a fixed checklist and quotes your own words as evidence.
 - Shows your marked answer, what to fix first, a next step, and your answer rewritten. The AI is told to leave facts you didn't mention as [brackets], and the code replaces new numbers and many new names. Check the rewrite before you use it.
 - Keeps an unfinished interview if you refresh or lose your connection. It runs in one tab at a time, and a tab that is recording your answer keeps it.
-- Saves past interviews, shows your scores over time, and lets you retry the same questions or get new ones. About page text is not saved, so a retry asks the company question without checking your facts.
+- Saves past interviews, shows your scores over time, and lets you retry the same questions or get new ones. Of the About page text, only the lines quoted in your scorecard are saved, so a retry asks the company question without checking your facts.
 - Prints a scorecard cleanly, so you can save it as a PDF.
 
 ## How scoring works

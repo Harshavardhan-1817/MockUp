@@ -196,3 +196,14 @@ def test_the_reader_gets_none_of_our_keys(monkeypatch):
     with pytest.raises(resume.UnreadableResume):
         resume.read_resume(b"%PDF-1.4")
     assert "PATH" in seen and not any("KEY" in name for name in seen)
+
+
+@pytest.mark.parametrize("text, mixed_up", [
+    ("मैंने किसानों के लिए ऋण खाता ऐप बनाया और शिक्षा पूरी की। (हिन्दी) 90% अंक, Python में", False),
+    ("தமிழ் மொழியில் ஒரு செயலி எழுதினேன்", False),
+    ("Built a résumé parser in C++ for 1,200 naïve users", False),
+    ("मैंने िकसानों के िलए ऋण खाता ऐप बनाया", True),  # Chrome, "Save as PDF"
+    ("मो#$ने& कि(साने$ (& किलए ऋण खाता ऐप बानेया, कि3सा", True),  # LibreOffice
+])
+def test_mixed_up_letters_are_noticed(text, mixed_up):
+    assert resume._letters_mixed_up(text) == mixed_up

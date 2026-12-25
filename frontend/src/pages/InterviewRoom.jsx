@@ -298,7 +298,7 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
   const [opening, setOpening] = useState(resumed ? 'Picked up where you left off.' : '') // what to know at the start, above the question
   const [more, setMore] = useState(false) // on a phone, what is folded away while answering
   const [silent, setSilent] = useState(false)
-  const [skipping, setSkipping] = useState(false) // asking before an answer is thrown away
+  const [losing, setLosing] = useState('') // 'skip' or 'type': asking before an answer is thrown away
   const [muted, setMuted] = useState(() => getPref('muted', false))
   const [speed, setSpeed] = useState(() => getPref('speed', 'normal'))
   const [checkFirst, setCheckFirst] = useState(() => getPref('checkText', false))
@@ -463,6 +463,7 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
   }
 
   function startTyping() {
+    setLosing('')
     if (!move('typing', ['ready', 'thinking', 'opening', 'failed'])) return
     turnRef.current++
     stopReading()
@@ -482,7 +483,7 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
     submit(index, { text: answer, duration: seconds, typed: seconds === null })
   }
   const hasAnswer = phase === 'failed' || (['typing', 'review'].includes(phase) && !!text.trim())
-  const skip = () => (hasAnswer ? setSkipping(true) : send('', null))
+  const skip = () => (hasAnswer ? setLosing('skip') : send('', null))
 
   // One clock for thinking and speaking. Typing is never cut off.
   const timed = phase === 'thinking' || phase === 'recording'
@@ -526,7 +527,7 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
     <button className={`btn ${first ? 'rm-primary' : 'rm-secondary'}`} ref={first ? primaryRef : null} onClick={startRecording}><Icon name="mic" />{label}</button>
   )
   const typeButton = (label, first) => (
-    <button className={`btn ${first ? 'rm-primary' : 'rm-secondary'}`} ref={first ? primaryRef : null} onClick={startTyping}><Icon name="keyboard" />{label}</button>
+    <button className={`btn ${first ? 'rm-primary' : 'rm-secondary'}`} ref={first ? primaryRef : null} onClick={() => (phase === 'failed' && micFirst ? setLosing('type') : startTyping())}><Icon name="keyboard" />{label}</button>
   )
   const skipButton = <button className="btn rm-quiet" onClick={skip}><span>Skip<span className="rm-word"> {followUp ? 'follow-up' : 'question'}</span></span></button>
   // On phones the answer gets the room: see .is-compact in the CSS.
@@ -679,11 +680,11 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
           </>
         )}
       </div>
-      {skipping && (
+      {losing && (
         <LoseDialog
-          title={followUp ? 'Skip this follow-up?' : 'Skip this question?'}
-          detail={phase === 'failed' ? 'Your recording for it will be deleted.' : 'What you wrote for it will be deleted.'}
-          stay="Keep my answer" leave="Skip and delete" onStay={() => setSkipping(false)} onLeave={() => send('', null)}
+          title={losing === 'type' ? 'Type instead of using your recording?' : followUp ? 'Skip this follow-up?' : 'Skip this question?'}
+          detail={phase === 'failed' ? 'Your recording will be deleted. You can also try again to turn it into text.' : 'What you wrote for it will be deleted.'}
+          stay="Keep my answer" leave={losing === 'type' ? 'Delete and type' : 'Skip and delete'} onStay={() => setLosing('')} onLeave={() => (losing === 'type' ? startTyping() : send('', null))}
         />
       )}
     </>

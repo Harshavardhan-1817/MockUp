@@ -158,6 +158,21 @@ def clean_text(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
+IN_INDIC_WORD = re.compile(r"[\u0900-\u0dff][#$%&'’(\dA-Za-z]")  # not inside a word of an Indian script
+
+
+def _letters_mixed_up(text: str) -> bool:
+    """True when vowel signs often stand where they cannot: at the start of a word or after a symbol.
+    PDFs store Indian scripts by shape, so the reading order can get lost."""
+    marked = broken = 0
+    for word in text.split():
+        marks = [i for i, c in enumerate(word) if unicodedata.category(c) in ("Mc", "Mn")]
+        marked += bool(marks)
+        broken += bool(IN_INDIC_WORD.search(word)) or any(
+            i == 0 or unicodedata.category(word[i - 1])[0] not in "LMC" for i in marks)
+    return broken >= 2 and broken >= 0.1 * marked
+
+
 # ---------------------------------------------------------------------------
 # Reading the file
 # ---------------------------------------------------------------------------
@@ -208,6 +223,8 @@ def read_resume(data: bytes) -> dict:
     text = remove_contacts(clean_text(result["text"])).strip()
     if len(words(text)) < MIN_WORDS:
         raise UnreadableResume(f"We couldn't find text in this PDF. It may be a scan or a photo. {PASTE}")
+    if _letters_mixed_up(text):
+        raise UnreadableResume(f"The letters in this PDF come out mixed up. This often happens with Hindi and other Indian scripts. {PASTE}")
     cut = text
     if len(text) > RESUME_MAX:
         cut = text[:RESUME_MAX]
