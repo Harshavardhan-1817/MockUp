@@ -1,13 +1,13 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { supabase } from './supabase'
+import { Spinner } from './components/ui'
 import Landing from './pages/Landing'
 import Login from './pages/Login'
 import Signup from './pages/Signup'
 import Dashboard from './pages/Dashboard'
 import InterviewSetup from './pages/InterviewSetup'
 import InterviewRoom from './pages/InterviewRoom'
-import './index.css'
 import Scorecard from './pages/Scorecard'
 
 function App() {
@@ -25,12 +25,7 @@ function App() {
     return () => subscription.unsubscribe()
   }, [])
 
-  if (loading) return (
-    <div style={{display:'flex',alignItems:'center',justifyContent:'center',height:'100vh',background:'#050508'}}>
-      <div style={{width:40,height:40,border:'3px solid #2a2a3a',borderTop:'3px solid #7c6ef7',borderRadius:'50%',animation:'spin 0.8s linear infinite'}} />
-      <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
-    </div>
-  )
+  if (loading) return <div className="center-screen"><Spinner label="Loading MockUp" /></div>
 
   return (
     <BrowserRouter>
@@ -41,7 +36,9 @@ function App() {
         <Route path="/dashboard" element={user ? <Dashboard user={user} /> : <Navigate to="/login" />} />
         <Route path="/setup" element={user ? <InterviewSetup user={user} /> : <Navigate to="/login" />} />
         <Route path="/interview" element={user ? <InterviewRoom user={user} /> : <Navigate to="/login" />} />
+        <Route path="/scorecard/:id" element={user ? <Scorecard user={user} /> : <Navigate to="/login" />} />
         <Route path="/scorecard" element={user ? <Scorecard user={user} /> : <Navigate to="/login" />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   )
