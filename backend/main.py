@@ -1,177 +1,238 @@
-from fastapi import FastAPI, HTTPException, Header
+import logging
+from typing import Annotated, List, Literal, Optional
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Optional, List
-from app.auth import sign_up, sign_in, sign_out
-from app.questions import generate_interview
+from fastapi.responses import JSONResponse
+from postgrest.exceptions import APIError
+from pydantic import BaseModel, Field, StringConstraints
+
+from app.auth import User, current_user
+from app.database import user_db
 from app.evaluate import evaluate_answer, summarize_session
-from app.database import supabase
+from app.llm_json import AIError
+from app.questions import generate_interview
+from app.transcribe import MAX_AUDIO_BYTES, UnreadableAudio, audio_extension, transcribe
 
-app = FastAPI(title="MockUp API", version="2.0")
+log = logging.getLogger("mockup.api")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173", "https://mockup.vercel.app", "*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+VERSION = "3.0"
+app = FastAPI(title="MockUp API", version=VERSION)
 
-class SignUpRequest(BaseModel):
-    email: str
-    password: str
+SignedIn = Annotated[User, Depends(current_user)]
 
-class SignInRequest(BaseModel):
-    email: str
-    password: str
+# ---------------------------------------------------------------------------
+# Input
+# ---------------------------------------------------------------------------
+JD_MAX = 20_000
+ANSWER_MAX = 20_000  # about 2 hours of speech
+MAX_QUESTIONS = 20  # upper limit for lists sent back to us; an interview has at most 10
+
+JobDescription = Annotated[str, StringConstraints(max_length=JD_MAX)]
+InterviewType = Literal["technical", "behavioral", "mixed"]
+Difficulty = Literal["fresher", "mid", "senior"]
+QuestionType = Literal["intro", "technical", "behavioral", "closing"]
+
+# What a student sees when a field is missing or not allowed.
+FIELD_HELP = {
+    "job_description": f"Please paste a job description of up to {JD_MAX:,} characters.",
+    "answer": f"This answer is too long. Please keep it under {ANSWER_MAX:,} characters.",
+    "count": "Please choose between 3 and 10 questions.",
+    "interview_type": "Please choose a technical, behavioral or mixed interview.",
+    "difficulty": "Please choose a level: fresher, mid or senior.",
+    "audio": "No recording was received. Please record your answer again.",
+}
+
 
 class QuestionRequest(BaseModel):
-    job_description: str
-    interview_type: str
-    difficulty: str
-    count: int = 5
+    job_description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=JD_MAX)]
+    interview_type: InterviewType
+    difficulty: Difficulty
+    count: int = Field(5, ge=3, le=10)
+
 
 class EvaluateRequest(BaseModel):
-    question: str
-    answer: str = ""
-    job_description: str
-    difficulty: str
-    interview_type: str = "behavioral"  # the session type; kept for older clients
-    question_type: Optional[str] = None  # intro | technical | behavioral | closing
-    skill: str = ""
-    what_to_look_for: str = ""
-    ideal_points: List[str] = []
-    answer_duration: Optional[int] = None
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field("", max_length=ANSWER_MAX)
+    job_description: JobDescription
+    difficulty: Difficulty
+    interview_type: InterviewType = "behavioral"  # the session type; kept for older clients
+    question_type: Optional[QuestionType] = None
+    skill: str = Field("", max_length=200)
+    what_to_look_for: str = Field("", max_length=2000)
+    ideal_points: List[str] = Field([], max_length=20)
+    answer_duration: Optional[float] = Field(None, ge=0)
     typed: bool = False
 
+
 class SummaryRequest(BaseModel):
-    results: list
-    role_name: str = "this role"
-    difficulty: str = "fresher"
+    results: List[dict] = Field(max_length=MAX_QUESTIONS)
+    role_name: str = Field("this role", max_length=200)
+    difficulty: Difficulty = "fresher"
+
 
 class SaveInterviewRequest(BaseModel):
-    role_name: str = "Interview Session"
-    job_description: str
-    interview_type: str
-    difficulty: str
-    questions: list
-    results: list
-    overall_score: float
+    role_name: str = Field("Interview Session", max_length=200)
+    job_description: JobDescription
+    interview_type: InterviewType
+    difficulty: Difficulty
+    questions: list = Field(max_length=MAX_QUESTIONS)
+    results: List[dict] = Field(max_length=MAX_QUESTIONS)
+    overall_score: Optional[float] = Field(None, ge=0, le=10)  # None: nothing could be scored
 
-def current_user_id(authorization: Optional[str]) -> str:
-    """Return the Supabase user id from the 'Authorization: Bearer <token>' header."""
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="Please log in again.")
-    token = authorization.split(" ", 1)[1].strip()
+
+# ---------------------------------------------------------------------------
+# Errors: always {"detail": "<sentence safe to show a student>"}
+# ---------------------------------------------------------------------------
+def error(status: int, detail: str, retry_after: int = None) -> JSONResponse:
+    headers = {"Retry-After": str(retry_after)} if retry_after else None
+    return JSONResponse({"detail": detail}, status_code=status, headers=headers)
+
+
+@app.exception_handler(AIError)
+def on_ai_error(request: Request, e: AIError):
+    return error(e.status, e.detail, e.retry_after)
+
+
+@app.exception_handler(RequestValidationError)
+def on_invalid_input(request: Request, e: RequestValidationError):
+    fields = [str(part) for part in e.errors()[0].get("loc", []) if part != "body"]
+    log.info("Invalid input for %s: %s", request.url.path, fields)
+    name = fields[0] if fields else ""
+    return error(422, FIELD_HELP.get(name, "Something in this request wasn't right. Please refresh the page and try again."))
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    """Refuse huge uploads before reading them, and never let a crash out as raw text.
+    A crash handled here (instead of by FastAPI) still gets the CORS headers below."""
+    size = request.headers.get("content-length", "")
+    if size.isdigit() and int(size) > MAX_AUDIO_BYTES + 1024 * 1024:  # room for the form around the audio
+        return error(413, TOO_LARGE)
     try:
-        res = supabase.auth.get_user(token)
-        user = getattr(res, "user", None)
-        if user and user.id:
-            return user.id
-    except Exception as e:
-        print(f"Token check failed: {e}")
-    raise HTTPException(status_code=401, detail="Your session expired. Please log in again.")
+        return await call_next(request)
+    except Exception:
+        log.exception("Unexpected error in %s %s", request.method, request.url.path)
+        return error(500, "Something went wrong on our side. Please try again.")
 
+
+# Added last so it wraps everything above: error responses need CORS headers too.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,  # logins travel in the Authorization header, not in cookies
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["Retry-After"],
+)
+
+TOO_LARGE = "This recording is too large (20 MB at most). Please record a shorter answer."
+
+
+def database_error(e: Exception, action: str) -> HTTPException:
+    log.error("Database error, could not %s: %s: %r", action, type(e).__name__, e)
+    if getattr(e, "code", None) in ("PGRST301", "PGRST303"):  # token expired since we checked it
+        return HTTPException(401, "Your login expired. Please log in again.")
+    return HTTPException(503, f"We couldn't {action} right now. Please try again in a moment.", {"Retry-After": "10"})
+
+
+# ---------------------------------------------------------------------------
+# Endpoints (contract: docs/API.md)
+# ---------------------------------------------------------------------------
 @app.get("/")
 def root():
-    return {"status": "MockUp API is live", "version": "2.0", "scoring": "rubric"}
+    return {"status": "MockUp API is live", "version": VERSION}
 
-@app.post("/auth/signup")
-def signup(req: SignUpRequest):
-    result = sign_up(req.email, req.password)
-    if not result["success"]:
-        raise HTTPException(status_code=400, detail=result["error"])
-    return result
 
-@app.post("/auth/signin")
-def signin(req: SignInRequest):
-    result = sign_in(req.email, req.password)
-    if not result["success"]:
-        raise HTTPException(status_code=400, detail=result["error"])
-    return result
+@app.post("/questions/generate")
+def questions(req: QuestionRequest, user: SignedIn):
+    plan = generate_interview(req.job_description, req.interview_type, req.difficulty, req.count)
+    return {
+        "questions": plan["questions"],
+        "role_name": plan["role"],
+        "tailored": plan["tailored"],
+        "jd_profile": {
+            "must_have_skills": plan["must_have_skills"],
+            "nice_to_have_skills": plan["nice_to_have_skills"],
+            "responsibilities": plan["responsibilities"],
+        },
+    }
+
+
+@app.post("/transcribe")
+def transcribe_answer(user: SignedIn, audio: UploadFile = File(...), terms: str = Form("")):
+    extension = audio_extension(audio.content_type, audio.filename)
+    if not extension:
+        raise HTTPException(422, "This kind of recording isn't supported. Please try another browser, or type your answer.")
+    data = audio.file.read(MAX_AUDIO_BYTES + 1)
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(413, TOO_LARGE)
+    if not data:
+        raise HTTPException(422, "The recording was empty. Please check your microphone and record again.")
+    try:
+        return transcribe(data, extension, terms)
+    except UnreadableAudio:
+        raise HTTPException(422, "We couldn't read this recording. Please record again, or type your answer.")
+
 
 @app.post("/evaluate")
-def evaluate(req: EvaluateRequest):
-    try:
-        q_type = req.question_type or req.interview_type
-        if q_type == "mixed":
-            q_type = "behavioral"
-        return evaluate_answer(
-            question=req.question,
-            answer=req.answer,
-            jd=req.job_description,
-            difficulty=req.difficulty,
-            question_type=q_type,
-            skill=req.skill,
-            what_to_look_for=req.what_to_look_for,
-            ideal_points=req.ideal_points,
-            answer_duration=req.answer_duration,
-            typed=req.typed,
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def evaluate(req: EvaluateRequest, user: SignedIn):
+    q_type = req.question_type or req.interview_type
+    if q_type == "mixed":
+        q_type = "behavioral"
+    return evaluate_answer(
+        question=req.question,
+        answer=req.answer,
+        jd=req.job_description,
+        difficulty=req.difficulty,
+        question_type=q_type,
+        skill=req.skill,
+        what_to_look_for=req.what_to_look_for,
+        ideal_points=req.ideal_points,
+        answer_duration=None if req.answer_duration is None else round(req.answer_duration),
+        typed=req.typed,
+    )
+
 
 @app.post("/evaluate/summary")
-def evaluate_summary(req: SummaryRequest):
-    try:
-        return summarize_session(req.results, req.role_name, req.difficulty)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def evaluate_summary(req: SummaryRequest, user: SignedIn):
+    return summarize_session(req.results, req.role_name, req.difficulty)
+
 
 @app.post("/interview/save")
-def save_interview(req: SaveInterviewRequest, authorization: Optional[str] = Header(None)):
-    user_id = current_user_id(authorization)
+def save_interview(req: SaveInterviewRequest, user: SignedIn):
     try:
-        data = supabase.table("interviews").insert({
-            "user_id": user_id,
-            "job_description": req.job_description,
-            "role_name": req.role_name,
-            "interview_type": req.interview_type,
-            "difficulty": req.difficulty,
-            "questions": req.questions,
-            "results": req.results,
-            "overall_score": req.overall_score
-        }).execute()
-        return {"success": True, "data": data.data}
+        with user_db(user.token) as db:
+            saved = db.table("interviews").insert({"user_id": user.id, **req.model_dump()}).execute()
+        return {"success": True, "id": str(saved.data[0]["id"])}
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
+        raise database_error(e, "save your interview")
+
 
 @app.get("/interview/history/{user_id}")
-def get_history(user_id: str, authorization: Optional[str] = Header(None)):
-    token_user = current_user_id(authorization)
-    if token_user != user_id:
-        raise HTTPException(status_code=403, detail="You can only view your own interviews.")
+def get_history(user_id: str, user: SignedIn):
+    if user.id != user_id:
+        raise HTTPException(403, "You can only view your own interviews.")
     try:
-        data = supabase.table("interviews")\
-            .select("*")\
-            .eq("user_id", user_id)\
-            .order("created_at", desc=True)\
-            .execute()
-        return {"history": data.data}
+        with user_db(user.token) as db:
+            found = db.table("interviews").select("*").eq("user_id", user.id).order("created_at", desc=True).execute()
+        return {"history": found.data}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-@app.post("/questions/generate")
-def questions(req: QuestionRequest):
+        raise database_error(e, "load your interviews")
+
+
+@app.get("/interview/{interview_id}")
+def get_interview(interview_id: str, user: SignedIn):
     try:
-        plan = generate_interview(
-            req.job_description,
-            req.interview_type,
-            req.difficulty,
-            req.count
-        )
-        return {
-            "questions": plan["questions"],
-            "role_name": plan["role"],
-            "tailored": plan.get("tailored", True),
-            "jd_profile": {
-                "must_have_skills": plan["must_have_skills"],
-                "nice_to_have_skills": plan["nice_to_have_skills"],
-                "responsibilities": plan["responsibilities"],
-            },
-        }
+        with user_db(user.token) as db:
+            found = db.table("interviews").select("*").eq("id", interview_id).eq("user_id", user.id).execute().data
+    except APIError as e:
+        if e.code not in ("22P02", "22003"):  # the id is not a valid one for this table
+            raise database_error(e, "load this interview")
+        found = []
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
+        raise database_error(e, "load this interview")
+    if not found:
+        raise HTTPException(404, "We couldn't find this interview.")
+    return {"interview": found[0]}

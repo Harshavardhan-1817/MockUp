@@ -1,592 +1,800 @@
-import API_BASE from '../config'
-import { useState, useEffect, useRef } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
-import { motion, AnimatePresence } from 'framer-motion'
-import axios from 'axios'
-import { authHeaders } from '../authHeaders'
+import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { supabase } from '../supabase'
+import { api } from '../lib/api'
+import { TYPE_LABELS } from '../lib/levels'
+import { getPref, openRoom, questionType, setPref } from '../lib/session'
+import { canRecord, micError, openMic, record } from '../lib/recorder'
+import { canSpeak, speak } from '../lib/voice'
+import { Logo, Spinner } from '../components/ui'
+import './InterviewRoom.css'
 
 // Seconds allowed per answer, by question type.
-const TIME_LIMITS = { intro: 90, behavioral: 120, technical: 180, closing: 60 }
-const TYPE_LABELS = { intro: 'Introduction', behavioral: 'Behavioral', technical: 'Technical', closing: 'Closing' }
+const ANSWER_SECONDS = { intro: 90, behavioral: 120, technical: 180, closing: 60 }
 const THINK_SECONDS = 30
-// Only clear fillers are shown live; the backend does the full count.
-const LIVE_FILLERS = /\b(um+|uh+|uhm+|erm+|you know|i mean)\b/gi
+const MIN_WORDS = 8 // the backend counts anything shorter as not answered
 
-const SR = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null
-// Brave exposes the speech API but blocks the service behind it, so voice never records there.
-const IS_BRAVE = typeof navigator !== 'undefined' && !!navigator.brave
-
-const VOICE_ERRORS = {
-  network: "Voice input isn't working in this browser (Brave and some others block it). Use Chrome or Edge for voice answers, or type your answer below.",
-  'service-not-allowed': "Voice input isn't allowed in this browser. Use Chrome or Edge for voice answers, or type your answer below.",
-  'not-allowed': 'Microphone access is blocked. Allow the microphone from the icon in the address bar, or type your answer below.',
-  'audio-capture': 'No microphone was found. Plug one in, or type your answer below.',
-}
+const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+const countWords = (text) => (text.trim() ? text.trim().split(/\s+/).length : 0)
 
 export default function InterviewRoom({ user }) {
-  const { state } = useLocation()
+  const { state: launch, key } = useLocation()
   const navigate = useNavigate()
-  const { questions, jd, type, difficulty, role_name, jd_profile } = state || {}
+  const [room] = useState(() => openRoom(user.id, launch, key))
+  const { session, active, waiting, needLogin, elsewhere, finish, finishError, interview, offer } = useSyncExternalStore(room.subscribe, room.getState)
+  // Arriving without questions means a refresh or the Resume button.
+  const [resumedAt] = useState(() => (launch?.questions ? null : session?.currentQ))
+  const [unsaved, setUnsaved] = useState(false)
+  const [micProblem, setMicProblem] = useState('')
 
-  const [currentQ, setCurrentQ] = useState(0)
-  // speaking -> ready -> (thinking) -> listening -> review -> processing -> next question
-  const [phase, setPhase] = useState('speaking')
-  const [transcript, setTranscript] = useState('')
-  const [liveTranscript, setLiveTranscript] = useState('')
-  const [draft, setDraft] = useState('')
-  const [typedMode, setTypedMode] = useState(false)
-  const [timeLeft, setTimeLeft] = useState(120)
-  const [thinkLeft, setThinkLeft] = useState(THINK_SECONDS)
-  const [results, setResults] = useState([])
-  const [fillerCount, setFillerCount] = useState(0)
-  const [aiSpeaking, setAiSpeaking] = useState(false)
-  const [evalError, setEvalError] = useState('')
-  const [finishing, setFinishing] = useState(false)
-  const [voiceError, setVoiceError] = useState('')
-  const [camError, setCamError] = useState('')
-  const [reviewFirst, setReviewFirst] = useState(false)
-  const [reviewNote, setReviewNote] = useState('')
-
-  const videoRef = useRef(null)
-  const timerRef = useRef(null)
-  const thinkRef = useRef(null)
-  const startTimeRef = useRef(null)
-  const durationRef = useRef(null)
-  const resultsRef = useRef([])
-  const currentQRef = useRef(0)
-  const transcriptRef = useRef('')
-  const phaseRef = useRef('speaking')
-  const recognitionRef = useRef(null)
-  const isRecordingRef = useRef(false)
-  const draftRef = useRef('')
-  const streamRef = useRef(null)
-  const typedModeRef = useRef(false)
-
-  const question = questions?.[currentQ]
-  const qType = question?.type && TIME_LIMITS[question.type] ? question.type : (type === 'technical' ? 'technical' : 'behavioral')
-  const timeLimit = TIME_LIMITS[qType]
-
-  const goPhase = (p) => { phaseRef.current = p; setPhase(p) }
-
-  useEffect(() => { resultsRef.current = results }, [results])
-  useEffect(() => { currentQRef.current = currentQ }, [currentQ])
-  useEffect(() => { draftRef.current = draft }, [draft])
-  useEffect(() => { typedModeRef.current = typedMode }, [typedMode])
-
-  // Webcam (for realism only; nothing is measured from it)
   useEffect(() => {
-    startCamera()
-    return () => {
-      streamRef.current?.getTracks().forEach(t => t.stop())
-      streamRef.current = null
-      window.speechSynthesis.cancel()
-      clearInterval(timerRef.current)
-      clearInterval(thinkRef.current)
-      if (recognitionRef.current) { recognitionRef.current.onend = null; try { recognitionRef.current.stop() } catch (e) {} }
-    }
-  }, [])
+    // Drop the questions from the browser history, so a refresh resumes instead of starting over.
+    if (launch?.questions) navigate('/interview', { replace: true, state: null })
+    room.resume()
+  }, [room, launch, navigate])
 
-  function startCamera() {
-    setCamError('')
-    if (!navigator.mediaDevices?.getUserMedia) { setCamError('This browser does not support the camera.'); return }
-    navigator.mediaDevices.getUserMedia({ video: true, audio: false })
-      .then(stream => {
-        streamRef.current?.getTracks().forEach(t => t.stop())
-        streamRef.current = stream
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream
-          videoRef.current.play?.().catch(() => {})
-        }
-      })
-      .catch(err => {
-        console.log('Camera error:', err)
-        const name = err?.name || ''
-        if (name === 'NotAllowedError') setCamError('Camera access is blocked. Click the camera icon in the address bar, allow it, then press Retry.')
-        else if (name === 'NotReadableError' || name === 'AbortError') setCamError('Your camera is being used by another app or browser tab (for example Brave, Zoom or Teams). Close it, then press Retry.')
-        else if (name === 'NotFoundError' || name === 'OverconstrainedError') setCamError('No camera was found on this device.')
-        else setCamError("The camera couldn't start. Press Retry, or continue without it. The camera isn't used for scoring.")
-      })
-  }
-
-  // New question: reset and read it aloud
   useEffect(() => {
-    if (!question) return
-    setTranscript(''); transcriptRef.current = ''
-    setLiveTranscript('')
-    setDraft('')
-    setTypedMode(false)
-    setFillerCount(0)
-    setEvalError('')
-    setReviewNote('')
-    setTimeLeft(timeLimit)
-    setThinkLeft(THINK_SECONDS)
-    durationRef.current = null
-    goPhase('speaking')
-    speakQuestion(question.question)
-  }, [currentQ])
+    if (finish === 'saved') navigate(`/scorecard/${interview.id}`, { replace: true, state: { interview } })
+  }, [finish, interview, navigate])
 
-  const speakQuestion = (text) => {
-    window.speechSynthesis.cancel()
-    setAiSpeaking(true)
-    const done = () => { setAiSpeaking(false); if (phaseRef.current === 'speaking') goPhase('ready') }
-
-    const trySpeak = () => {
-      const voices = window.speechSynthesis.getVoices()
-      const preferred =
-        voices.find(v => v.name === 'Google UK English Male') ||
-        voices.find(v => v.name === 'Google US English') ||
-        voices.find(v => v.name.includes('Natural') && v.lang.startsWith('en')) ||
-        voices.find(v => v.lang === 'en-US') ||
-        voices[0]
-      const utt = new SpeechSynthesisUtterance(text)
-      if (preferred) utt.voice = preferred
-      utt.rate = 0.9
-      utt.onend = done
-      utt.onerror = done
-      window.speechSynthesis.speak(utt)
-    }
-
-    if (window.speechSynthesis.getVoices().length > 0) {
-      trySpeak()
-    } else {
-      let spoken = false
-      const once = () => { if (!spoken) { spoken = true; trySpeak() } }
-      window.speechSynthesis.onvoiceschanged = () => { window.speechSynthesis.onvoiceschanged = null; once() }
-      setTimeout(once, 500)
-    }
-  }
-
-  const skipReading = () => { window.speechSynthesis.cancel(); setAiSpeaking(false); goPhase('ready') }
-
-  // Answer timer
   useEffect(() => {
-    const typing = phase === 'review' && typedMode
-    if (phase !== 'listening' && !typing) { clearInterval(timerRef.current); return }
-    timerRef.current = setInterval(() => {
-      setTimeLeft(prev => {
-        if (prev <= 1) {
-          clearInterval(timerRef.current)
-          if (phaseRef.current === 'listening') stopRecording()
-          else submitAnswer(draftRef.current)
-          return 0
-        }
-        return prev - 1
-      })
-    }, 1000)
-    return () => clearInterval(timerRef.current)
-  }, [phase, typedMode])
+    if (!unsaved) return
+    const warn = (e) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [unsaved])
 
-  // Thinking time
-  useEffect(() => {
-    if (phase !== 'thinking') { clearInterval(thinkRef.current); return }
-    thinkRef.current = setInterval(() => {
-      setThinkLeft(prev => {
-        if (prev <= 1) { clearInterval(thinkRef.current); startRecording(); return 0 }
-        return prev - 1
-      })
-    }, 1000)
-    return () => clearInterval(thinkRef.current)
-  }, [phase])
+  if (finish === 'saved') return <div className="rm rm-center"><Spinner label="Opening your scorecard" /></div>
 
-  const startRecording = () => {
-    if (isRecordingRef.current) return
-    window.speechSynthesis.cancel()
-    setAiSpeaking(false)
-    setVoiceError('')
-    if (!SR) { startTyping(); return }
-
-    const rec = new SR()
-    rec.continuous = true
-    rec.interimResults = true
-    rec.lang = 'en-US'
-    let finalText = transcriptRef.current ? transcriptRef.current + ' ' : ''
-
-    rec.onstart = () => {
-      isRecordingRef.current = true
-      rec._started = true
-      startTimeRef.current = Date.now()
-      setTimeLeft(timeLimit)
-      goPhase('listening')
-    }
-    rec.onresult = (e) => {
-      let interim = ''
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const t = e.results[i][0].transcript
-        if (e.results[i].isFinal) finalText += t + ' '
-        else interim = t
-      }
-      transcriptRef.current = finalText.trim()
-      setTranscript(finalText)
-      setLiveTranscript(interim)
-      setFillerCount((finalText.match(LIVE_FILLERS) || []).length)
-    }
-    rec.onerror = (e) => {
-      if (e.error === 'no-speech' || e.error === 'aborted') return
-      console.log('Speech error:', e.error)
-      if (VOICE_ERRORS[e.error]) voiceFailed(VOICE_ERRORS[e.error])
-    }
-    rec.onend = () => {
-      if (phaseRef.current === 'listening' && isRecordingRef.current) {
-        try { rec.start() } catch (e) {}
-      }
-    }
-    recognitionRef.current = rec
-    try { rec.start() } catch (err) { console.log(err); voiceFailed(VOICE_ERRORS.network); return }
-    // If the browser never starts listening, don't leave the student stuck.
-    setTimeout(() => {
-      if (!rec._started && recognitionRef.current === rec) voiceFailed(VOICE_ERRORS.network)
-    }, 4000)
-  }
-
-  const voiceFailed = (message) => {
-    isRecordingRef.current = false
-    clearInterval(timerRef.current)
-    if (recognitionRef.current) {
-      recognitionRef.current.onend = null
-      recognitionRef.current.onerror = null
-      try { recognitionRef.current.stop() } catch (err) { console.log(err) }
-      recognitionRef.current = null
-    }
-    setVoiceError(message)
-    setLiveTranscript('')
-    setTypedMode(true)
-    setDraft(transcriptRef.current)
-    setTimeLeft(timeLimit)
-    goPhase('review')
-  }
-
-  const stopRecording = () => {
-    if (!isRecordingRef.current) return
-    isRecordingRef.current = false
-    clearInterval(timerRef.current)
-    durationRef.current = startTimeRef.current ? Math.round((Date.now() - startTimeRef.current) / 1000) : null
-    if (recognitionRef.current) {
-      recognitionRef.current.onend = null
-      try { recognitionRef.current.stop() } catch (e) {}
-    }
-    // Give the recogniser a moment to flush its last words.
-    setTimeout(() => {
-      setLiveTranscript('')
-      const heard = transcriptRef.current.trim()
-      const words = heard ? heard.split(/\s+/).length : 0
-      if (words >= 8 && !reviewFirst) {
-        submitAnswer(heard)
-        return
-      }
-      setDraft(heard)
-      setReviewNote(words === 0
-        ? "We didn't hear anything. Check your microphone and record again, or type your answer."
-        : 'Here is what we heard. Fix any wrong words, then submit.')
-      goPhase('review')
-    }, 600)
-  }
-
-  const startTyping = () => {
-    window.speechSynthesis.cancel()
-    setAiSpeaking(false)
-    setTypedMode(true)
-    setDraft('')
-    setReviewNote('')
-    setTimeLeft(timeLimit)
-    goPhase('review')
-  }
-
-  const reRecord = () => {
-    setTranscript(''); transcriptRef.current = ''
-    setDraft('')
-    setFillerCount(0)
-    setTypedMode(false)
-    durationRef.current = null
-    startRecording()
-  }
-
-  const submitAnswer = async (answerText) => {
-    const index = currentQRef.current
-    const q = questions[index]
-    goPhase('processing')
-    setEvalError('')
-
-    const payload = {
-      question: q.question,
-      answer: answerText.trim(),
-      job_description: jd,
-      difficulty,
-      interview_type: type,
-      question_type: qType,
-      skill: q.skill || '',
-      what_to_look_for: q.what_to_look_for || '',
-      ideal_points: q.ideal_answer_points || [],
-      answer_duration: typedMode ? null : durationRef.current,
-      typed: typedMode,
-    }
-
-    let data = null
-    for (let attempt = 0; attempt < 2 && !data; attempt++) {
-      try {
-        const res = await axios.post(`${API_BASE}/evaluate`, payload)
-        data = res.data
-      } catch (e) {
-        console.error('Evaluation error:', e)
-      }
-    }
-    if (!data) {
-      // Never record a fake score: let the student try again.
-      setDraft(answerText)
-      setEvalError("We couldn't score this answer (connection problem). Your answer is kept. Try submitting again.")
-      goPhase('review')
-      return
-    }
-
-    const result = { ...data, question: q.question, answer: answerText.trim(), skill: q.skill || data.skill, question_type: qType }
-    const newResults = [...resultsRef.current, result]
-    setResults(newResults)
-    resultsRef.current = newResults
-
-    if (index + 1 < questions.length) {
-      setCurrentQ(index + 1)
-    } else {
-      await finish(newResults)
-    }
-  }
-
-  const finish = async (allResults) => {
-    setFinishing(true)
-    const avg = allResults.reduce((a, r) => a + (r.final_score || 0), 0) / allResults.length
-    try {
-      await axios.post(`${API_BASE}/interview/save`, {
-        role_name: role_name || 'Interview Session',
-        job_description: jd,
-        interview_type: type,
-        difficulty,
-        questions,
-        results: allResults,
-        overall_score: Math.round(avg * 10) / 10
-      }, { headers: await authHeaders() })
-    } catch (e) { console.log('Save failed:', e) }
-    navigate('/scorecard', { state: { results: allResults, avg, jd, type, difficulty, role_name, jd_profile, questions } })
-  }
-
-  if (!questions) return (
-    <div style={{ color: '#fff', padding: 40, background: '#050508', minHeight: '100vh', fontFamily: 'Inter,sans-serif' }}>
-      No data. <button onClick={() => navigate('/setup')} style={{ color: '#7c6ef7', background: 'none', border: 'none', cursor: 'pointer', fontSize: 16 }}>Go back</button>
+  if (!session) return (
+    <div className="rm rm-center">
+      <div className="rm-message">
+        <h1>No interview is open</h1>
+        <p>Set one up and it will start here. Finished interviews are on your dashboard.</p>
+        <div className="rm-row">
+          <Link className="btn rm-primary" to="/setup">Set up an interview</Link>
+          <Link className="btn rm-secondary" to="/dashboard">Go to dashboard</Link>
+        </div>
+      </div>
     </div>
   )
 
-  const timerActive = phase === 'listening' || (phase === 'review' && typedMode)
-  const timerColor = timeLeft > 30 ? '#10b981' : timeLeft > 10 ? '#f59e0b' : '#ef4444'
-  const timerPct = (timeLeft / timeLimit) * 100
-  const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-  const draftWords = draft.trim() ? draft.trim().split(/\s+/).length : 0
+  if (elsewhere) return (
+    <div className="rm rm-center">
+      <div className="rm-message">
+        <h1>This interview is open in another tab</h1>
+        <p>Use one tab at a time, so your answers don&apos;t overwrite each other.</p>
+        <button className="btn rm-primary" onClick={room.takeOver}>Continue in this tab</button>
+      </div>
+    </div>
+  )
+
+  if (offer) return (
+    <div className="rm rm-center">
+      <div className="rm-message">
+        <h1>You have an unfinished interview</h1>
+        <p>{session.role_name || 'Your last interview'}: {session.answers.length} of {session.questions.length} questions answered. Starting a new one replaces it.</p>
+        <div className="rm-row">
+          <button className="btn rm-primary" onClick={room.keepCurrent}>Resume it</button>
+          <button className="btn rm-secondary" onClick={() => room.begin(offer.launch, offer.key)}>Start new</button>
+        </div>
+      </div>
+    </div>
+  )
+
+  const total = session.questions.length
+  const scored = session.answers.filter(a => a.state === 'scored').length
+  const done = session.currentQ >= total
+  const confirmLeave = (e) => {
+    if (unsaved && !window.confirm('This answer has not been saved yet. Leave anyway?')) e.preventDefault()
+  }
 
   return (
-    <div style={{ height: '100vh', background: '#050508', fontFamily: 'Inter,sans-serif', color: '#fff', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+    <div className="rm">
+      <header className="rm-top">
+        <span onClickCapture={confirmLeave}><Logo to="/dashboard" /></span>
+        {session.role_name && <span className="rm-role">{session.role_name}</span>}
+        {!!session.answers.length && !done && <span className="rm-scored">{scored} of {session.answers.length} scored</span>}
+        <Link className="btn rm-quiet" to="/dashboard" onClick={confirmLeave}>Leave</Link>
+      </header>
+      <ol className="rm-progress" aria-hidden="true">
+        {session.questions.map((_, i) => <li key={i} className={i < session.currentQ ? 'is-done' : i === session.currentQ ? 'is-now' : ''} />)}
+      </ol>
 
-      {/* Top bar */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 32px', borderBottom: '1px solid rgba(255,255,255,0.06)', background: 'rgba(5,5,8,0.95)', flexShrink: 0 }}>
-        <div style={{ fontSize: 18, fontWeight: 800, background: 'linear-gradient(135deg,#7c6ef7,#06b6d4)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>MockUp</div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {questions.map((_, i) => (
-            <div key={i} style={{ width: i === currentQ ? 24 : 8, height: 8, borderRadius: 4, background: i < currentQ ? '#10b981' : i === currentQ ? '#7c6ef7' : 'rgba(255,255,255,0.1)', transition: 'all 0.3s' }} />
-          ))}
-          <span style={{ fontSize: 13, color: '#60607a', marginLeft: 8 }}>{currentQ + 1}/{questions.length}</span>
+      {needLogin && (
+        <div className="rm-banner" role="alert">
+          <span>Your login expired. Your answers are saved on this device. Sign in again to get them scored.</span>
+          <button className="btn rm-secondary" onClick={(e) => { confirmLeave(e); if (!e.defaultPrevented) supabase.auth.signOut({ scope: 'local' }) }}>Sign in again</button>
         </div>
+      )}
 
-        <div style={{ position: 'relative', width: 52, height: 52 }}>
-          <svg width="52" height="52" style={{ transform: 'rotate(-90deg)' }}>
-            <circle cx="26" cy="26" r="22" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="3" />
-            <circle cx="26" cy="26" r="22" fill="none" stroke={timerActive ? timerColor : 'rgba(255,255,255,0.15)'} strokeWidth="3"
-              strokeDasharray={`${2 * Math.PI * 22}`}
-              strokeDashoffset={`${2 * Math.PI * 22 * (1 - timerPct / 100)}`}
-              style={{ transition: 'stroke-dashoffset 1s linear, stroke 0.5s' }} />
-          </svg>
-          <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, color: timerActive ? timerColor : '#60607a' }}>{fmt(timeLeft)}</div>
-        </div>
-      </div>
-
-      {/* Body */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', flex: 1, overflow: 'hidden' }}>
-
-        {/* Left: webcam */}
-        <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12, borderRight: '1px solid rgba(255,255,255,0.06)', overflow: 'hidden' }}>
-          <div style={{ position: 'relative', borderRadius: 16, overflow: 'hidden', background: '#0d0d14', flex: 1, border: '1px solid rgba(255,255,255,0.08)' }}>
-            <video ref={videoRef} autoPlay muted playsInline style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }} />
-            {camError && (
-              <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24, textAlign: 'center' }}>
-                <div style={{ fontSize: 13, color: '#a0a0b8', lineHeight: 1.6, maxWidth: 320 }}>📷 {camError}</div>
-                <button onClick={startCamera} style={{ padding: '8px 16px', background: 'rgba(124,110,247,0.15)', border: '1px solid rgba(124,110,247,0.4)', borderRadius: 8, color: '#c8c0ff', fontSize: 13, cursor: 'pointer' }}>Retry camera</button>
-              </div>
-            )}
-            {phase === 'listening' && (
-              <motion.div animate={{ opacity: [1, 0.3, 1] }} transition={{ duration: 1.2, repeat: Infinity }}
-                style={{ position: 'absolute', top: 12, left: 12, display: 'flex', alignItems: 'center', gap: 6, background: 'rgba(239,68,68,0.25)', border: '1px solid rgba(239,68,68,0.5)', borderRadius: 100, padding: '4px 10px', fontSize: 11, fontWeight: 700, color: '#fca5a5' }}>
-                <div style={{ width: 5, height: 5, borderRadius: '50%', background: '#ef4444' }} /> REC
-              </motion.div>
-            )}
-            {phase === 'thinking' && (
-              <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: 'rgba(5,5,8,0.6)' }}>
-                <div style={{ fontSize: 48, fontWeight: 800, color: '#9d8ff9' }}>{thinkLeft}</div>
-                <div style={{ fontSize: 13, color: '#a0a0b8' }}>Thinking time. Pick your example and the result you'll end on.</div>
-              </div>
-            )}
-          </div>
-
-          {phase === 'listening' && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 2, height: 36, background: 'rgba(124,110,247,0.05)', borderRadius: 10, border: '1px solid rgba(124,110,247,0.1)', flexShrink: 0 }}>
-              {[...Array(18)].map((_, i) => (
-                <motion.div key={i}
-                  animate={{ height: [3, 12 + (i % 5) * 3, 3] }}
-                  transition={{ duration: 0.4 + (i % 4) * 0.1, repeat: Infinity, delay: i * 0.04 }}
-                  style={{ width: 2, background: '#7c6ef7', borderRadius: 1, opacity: 0.7 }} />
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Right: question + controls */}
-        <div style={{ padding: 28, display: 'flex', flexDirection: 'column', gap: 14, overflow: 'auto' }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-            <span style={{ fontSize: 11, fontWeight: 600, color: '#7c6ef7', textTransform: 'uppercase', letterSpacing: '0.1em' }}>
-              Question {currentQ + 1} of {questions.length} · {TYPE_LABELS[qType]}
-            </span>
-            {question?.skill && question.skill !== 'General' && (
-              <span style={{ fontSize: 11, color: '#06b6d4', background: 'rgba(6,182,212,0.08)', border: '1px solid rgba(6,182,212,0.25)', borderRadius: 100, padding: '3px 10px' }}>
-                Tests: {question.skill}
-              </span>
-            )}
-          </div>
-
-          <AnimatePresence mode="wait">
-            <motion.div key={currentQ} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -12 }} transition={{ duration: 0.35 }}>
-              <div style={{ fontSize: 20, fontWeight: 700, lineHeight: 1.55, marginBottom: 10 }}>{question?.question}</div>
-              {question?.jd_reason && (
-                <div style={{ fontSize: 12, color: '#60607a', lineHeight: 1.6 }}>Why this is asked: {question.jd_reason}</div>
-              )}
-              {aiSpeaking && (
-                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-                  style={{ marginTop: 10, display: 'inline-flex', alignItems: 'center', gap: 7, background: 'rgba(124,110,247,0.1)', border: '1px solid rgba(124,110,247,0.2)', borderRadius: 100, padding: '5px 12px', fontSize: 12, color: '#9d8ff9' }}>
-                  <motion.div animate={{ scale: [1, 1.4, 1] }} transition={{ duration: 0.8, repeat: Infinity }}
-                    style={{ width: 5, height: 5, borderRadius: '50%', background: '#7c6ef7' }} />
-                  Reading question...
-                </motion.div>
-              )}
-            </motion.div>
-          </AnimatePresence>
-
-          {phase === 'ready' && (
-            <div style={{ fontSize: 12, color: '#60607a', lineHeight: 1.6 }}>
-              You have {fmt(timeLimit)} for this answer. The timer starts when you start answering.{' '}
-              {!SR && 'Voice answers need Chrome or Edge, so type your answer below.'}
-              {SR && IS_BRAVE && <span style={{ color: '#fcd34d' }}>You're using Brave, which blocks voice input. Use Chrome or Edge to answer by voice, or type your answer.</span>}
-            </div>
-          )}
-
-          {phase === 'listening' && (transcript || liveTranscript) && (
-            <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.07)', borderRadius: 12, padding: 14, fontSize: 13, lineHeight: 1.8, color: '#a0a0b8', maxHeight: 180, overflowY: 'auto' }}>
-              <span style={{ color: '#e2e2e2' }}>{transcript}</span>
-              <span style={{ color: '#555' }}>{liveTranscript}</span>
-              <motion.span animate={{ opacity: [1, 0] }} transition={{ duration: 0.5, repeat: Infinity }} style={{ color: '#7c6ef7' }}>|</motion.span>
-            </div>
-          )}
-
-          {fillerCount > 0 && phase === 'listening' && (
-            <div style={{ fontSize: 12, color: '#f59e0b', background: 'rgba(245,158,11,0.07)', border: '1px solid rgba(245,158,11,0.15)', borderRadius: 8, padding: '5px 10px' }}>
-              Filler words so far: {fillerCount}. A short pause is fine.
-            </div>
-          )}
-
-          {phase === 'review' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ fontSize: 12, color: '#a0a0b8' }}>
-                {reviewNote || (typedMode
-                  ? 'Type your answer the way you would say it. The timer is running.'
-                  : 'Check your answer. Fix any words the microphone got wrong, then submit.')}
-              </div>
-              <textarea value={draft} onChange={e => setDraft(e.target.value)} autoFocus
-                placeholder={typedMode ? 'Your answer...' : 'Nothing was picked up. Re-record, or type your answer here.'}
-                style={{ width: '100%', minHeight: 170, boxSizing: 'border-box', padding: 14, background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(124,110,247,0.3)', borderRadius: 12, color: '#e2e2e2', fontSize: 14, lineHeight: 1.7, fontFamily: 'Inter,sans-serif', resize: 'vertical', outline: 'none' }} />
-              <div style={{ fontSize: 11, color: '#60607a' }}>{draftWords} words{draftWords > 0 && draftWords < 8 ? ' · answers under 8 words count as not answered' : ''}</div>
-              {voiceError && (
-                <div style={{ fontSize: 12, color: '#fcd34d', background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.25)', borderRadius: 8, padding: '8px 10px' }}>{voiceError}</div>
-              )}
-              {evalError && (
-                <div style={{ fontSize: 12, color: '#fca5a5', background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', borderRadius: 8, padding: '8px 10px' }}>{evalError}</div>
-              )}
-            </div>
-          )}
-
-          {(phase === 'processing' || finishing) && (
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-              style={{ display: 'flex', alignItems: 'center', gap: 10, background: 'rgba(124,110,247,0.07)', border: '1px solid rgba(124,110,247,0.15)', borderRadius: 10, padding: 14 }}>
-              <div style={{ width: 18, height: 18, border: '2px solid rgba(124,110,247,0.3)', borderTop: '2px solid #7c6ef7', borderRadius: '50%', animation: 'spin 0.7s linear infinite', flexShrink: 0 }} />
-              <span style={{ fontSize: 13, color: '#9d8ff9' }}>{finishing ? 'Saving your interview...' : 'Scoring your answer...'}</span>
-            </motion.div>
-          )}
-
-          <div style={{ flex: 1 }} />
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {phase === 'speaking' && (
-              <button onClick={skipReading} style={secondaryBtn}>Skip reading →</button>
-            )}
-
-            {phase === 'ready' && (
-              <>
-                {SR && (
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={startRecording} style={{ ...primaryBtn, flex: 2 }}>
-                      🎤 Start answering
-                    </motion.button>
-                    <button onClick={() => { setThinkLeft(THINK_SECONDS); goPhase('thinking') }} style={{ ...secondaryBtn, flex: 1 }}>
-                      Think for {THINK_SECONDS}s first
-                    </button>
-                  </div>
-                )}
-                {SR && (
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#60607a', cursor: 'pointer' }}>
-                    <input type="checkbox" checked={reviewFirst} onChange={e => setReviewFirst(e.target.checked)} />
-                    Let me check what the mic heard before submitting
-                  </label>
-                )}
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button onClick={startTyping} style={{ ...(SR && !IS_BRAVE ? secondaryBtn : primaryBtn), flex: 1 }}>⌨️ Type my answer</button>
-                  <button onClick={() => submitAnswer('')} style={{ ...ghostBtn, flex: 1 }}>Skip question</button>
-                </div>
-              </>
-            )}
-
-            {phase === 'thinking' && (
-              <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={startRecording} style={primaryBtn}>
-                I'm ready, start answering
-              </motion.button>
-            )}
-
-            {phase === 'listening' && (
-              <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={stopRecording}
-                style={{ ...primaryBtn, background: 'linear-gradient(135deg,#ef4444,#dc2626)', boxShadow: 'none' }}>
-                ⏹ Done answering
-              </motion.button>
-            )}
-
-            {phase === 'review' && (
-              <>
-                <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={() => submitAnswer(draft)} style={primaryBtn}>
-                  Submit answer
-                </motion.button>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  {SR && <button onClick={reRecord} style={{ ...secondaryBtn, flex: 1 }}>🎤 Record again</button>}
-                  <button onClick={() => submitAnswer('')} style={{ ...ghostBtn, flex: 1 }}>Skip question</button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-      <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+      {done ? (
+        <Finish room={room} session={session} active={active} waiting={waiting} needLogin={needLogin} finish={finish} finishError={finishError} interview={interview} />
+      ) : (
+        <main className="rm-main">
+          <Stage
+            key={`${session.startedAt}-${session.currentQ}`}
+            room={room}
+            session={session}
+            resumed={resumedAt === session.currentQ}
+            setUnsaved={setUnsaved}
+            micProblem={micProblem}
+            setMicProblem={setMicProblem}
+          />
+          <Camera />
+        </main>
+      )}
     </div>
   )
 }
 
-const primaryBtn = { width: '100%', padding: '14px', background: 'linear-gradient(135deg,#7c6ef7,#9d8ff9)', border: 'none', borderRadius: 10, color: '#fff', fontSize: 15, fontWeight: 700, cursor: 'pointer', boxShadow: '0 0 24px rgba(124,110,247,0.25)' }
-const secondaryBtn = { width: '100%', padding: '12px', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 10, color: '#c8c8d8', fontSize: 13, cursor: 'pointer' }
-const ghostBtn = { width: '100%', padding: '12px', background: 'transparent', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, color: '#60607a', fontSize: 13, cursor: 'pointer' }
+/* One question, from reading it aloud to handing the answer over.
+   ready -> (thinking) -> opening -> recording -> transcribing -> next question
+   with review, failed and typing as the ways out when voice does not work. */
+function Stage({ room, session, resumed, setUnsaved, micProblem, setMicProblem }) {
+  const index = session.currentQ
+  const question = session.questions[index]
+  const type = questionType(question, session.type)
+  const limits = { thinking: THINK_SECONDS, recording: ANSWER_SECONDS[type], typing: ANSWER_SECONDS[type] }
+  const answerTime = clock(ANSWER_SECONDS[type])
+
+  const [phase, setPhase] = useState(() => (!session.draft ? 'ready' : session.draftDuration === null ? 'typing' : 'review'))
+  const [left, setLeft] = useState(ANSWER_SECONDS[type])
+  const [text, setText] = useState(session.draft)
+  const [spokenFor, setSpokenFor] = useState(session.draftDuration) // seconds of speech behind the text, null when typed
+  const [note, setNote] = useState(resumed ? 'Picked up where you left off.' : '')
+  const [silent, setSilent] = useState(false)
+  const [muted, setMuted] = useState(() => getPref('muted', false))
+  const [speed, setSpeed] = useState(() => getPref('speed', 'normal'))
+  const [checkFirst, setCheckFirst] = useState(() => getPref('checkText', false))
+  const [reading, setReading] = useState(() => canSpeak() && !muted && !session.draft)
+
+  const phaseRef = useRef(phase)
+  const turnRef = useRef(0) // goes up when an async step must be ignored
+  const voiceRef = useRef(null)
+  const takeRef = useRef(null) // {mic, recorder} while recording
+  const audioRef = useRef(null) // last recording, kept until its text is safe
+  const headingRef = useRef(null)
+  const primaryRef = useRef(null)
+
+  const move = (to, from) => {
+    if (from && !from.includes(phaseRef.current)) return false
+    phaseRef.current = to
+    setPhase(to)
+    if (limits[to]) setLeft(limits[to])
+    setUnsaved(['recording', 'transcribing', 'failed'].includes(to))
+    return true
+  }
+
+  const readAloud = (atSpeed = speed) => {
+    voiceRef.current?.stop()
+    voiceRef.current = speak(question.question, {
+      speed: atSpeed,
+      onEnd: (reason) => {
+        setReading(false)
+        if (reason === 'blocked') setNote(n => `${n} Press Replay to hear the question.`.trim())
+        if (reason === 'unavailable' && (index === 0 || resumed)) setNote(n => `${n} This browser can't read the question aloud, so read it on screen.`.trim())
+      },
+    })
+  }
+  const stopReading = () => { voiceRef.current?.stop(); setReading(false) }
+  const replay = () => { setReading(true); readAloud() }
+
+  const begin = useEffectEvent(() => { if (reading) readAloud() })
+  const release = useEffectEvent(() => {
+    turnRef.current++
+    voiceRef.current?.stop()
+    takeRef.current?.mic.close()
+    takeRef.current = null
+    setUnsaved(false)
+  })
+  useEffect(() => {
+    begin()
+    headingRef.current?.focus({ preventScroll: true })
+    window.scrollTo(0, 0)
+    return () => release()
+  }, [])
+
+  // A step that removes the pressed button must not drop keyboard users at the top of the page.
+  useEffect(() => {
+    if (!document.activeElement || document.activeElement === document.body) primaryRef.current?.focus({ preventScroll: true })
+  }, [phase])
+
+  // Phones dim and lock after a while without touches, which would end the recording.
+  useEffect(() => {
+    if (phase !== 'recording') return
+    let lock = null
+    let over = false
+    navigator.wakeLock?.request('screen').then(l => { if (over) l.release(); else lock = l }).catch(() => {})
+    return () => { over = true; lock?.release().catch(() => {}) }
+  }, [phase])
+
+  const readLevel = useCallback(() => {
+    if (takeRef.current) return takeRef.current.mic.level()
+    return voiceRef.current?.level() || 0
+  }, [])
+
+  async function startRecording() {
+    if (!canRecord()) { startTyping(); return }
+    const cameFrom = phaseRef.current
+    if (!move('opening', ['ready', 'thinking', 'typing', 'review', 'failed'])) return
+    const turn = ++turnRef.current
+    stopReading()
+    setNote('')
+    setSilent(false)
+    let mic = null
+    try {
+      mic = await openMic()
+      if (turn !== turnRef.current) { mic.close(); return }
+      takeRef.current = { mic, recorder: record(mic) }
+      mic.track.addEventListener('ended', () => { if (turn === turnRef.current) finishRecording() })
+      setMicProblem('')
+      move('recording')
+    } catch (err) {
+      mic?.close()
+      if (turn !== turnRef.current) return
+      setMicProblem(micError(err))
+      move(cameFrom === 'thinking' ? 'ready' : cameFrom)
+    }
+  }
+
+  async function finishRecording() {
+    if (!move('transcribing', ['recording'])) return
+    const turn = turnRef.current
+    const { mic, recorder } = takeRef.current
+    const audio = await recorder.stop()
+    mic.close()
+    takeRef.current = null
+    if (turn !== turnRef.current) return
+    audioRef.current = audio
+    transcribe()
+  }
+
+  async function transcribe() {
+    move('transcribing')
+    const turn = ++turnRef.current
+    const { blob, filename, duration } = audioRef.current
+    const profile = session.jd_profile || {}
+    const terms = [...new Set([question.skill, ...(profile.must_have_skills || []), ...(profile.nice_to_have_skills || [])])]
+      .filter(t => t && t !== 'General').slice(0, 40).join(', ')
+    let heard = ''
+    let seconds = duration
+    try {
+      if (blob.size) {
+        const res = await api.transcribe(blob, { filename, terms })
+        heard = (res.text || '').trim()
+        seconds = res.duration || duration
+      }
+    } catch (e) {
+      if (turn !== turnRef.current) return
+      if (e.status === 401) room.loginExpired()
+      setNote(e.message)
+      move('failed')
+      return
+    }
+    if (turn !== turnRef.current) return
+    const words = countWords(heard)
+    if (words >= MIN_WORDS && !checkFirst) { send(heard, seconds); return }
+    const spoken = words >= MIN_WORDS ? seconds : null
+    setText(heard)
+    setSpokenFor(spoken)
+    room.saveDraft(heard, spoken)
+    setNote(!words ? "We didn't hear any words. Check your microphone and record again, or type your answer."
+      : words < MIN_WORDS ? 'We only caught a few words. Record again, or add to it by typing.'
+        : 'This is what we heard. Fix any wrong words, then submit.')
+    move('review')
+  }
+
+  function startTyping() {
+    if (!move('typing', ['ready', 'thinking', 'opening', 'failed'])) return
+    turnRef.current++
+    stopReading()
+    setNote('')
+    setSpokenFor(null)
+  }
+
+  const edit = (value) => { setText(value); room.saveDraft(value, spokenFor) }
+
+  // The room moves to the next question as soon as the answer is stored.
+  function send(answer, seconds) {
+    if (phaseRef.current === 'sent') return
+    turnRef.current++
+    stopReading()
+    move('sent')
+    room.submit(index, { text: answer, duration: seconds, typed: seconds === null })
+  }
+  const skip = () => send('', null)
+
+  // One clock for thinking, speaking and typing.
+  const timed = phase === 'thinking' || phase === 'recording' || phase === 'typing'
+  const onTimeUp = useEffectEvent(() => {
+    if (phase === 'thinking') startRecording()
+    if (phase === 'recording') finishRecording()
+    if (phase === 'typing') send(text, null)
+  })
+  const limitNow = limits[phase]
+  useEffect(() => {
+    if (!timed) return
+    const deadline = Date.now() + limitNow * 1000
+    const tick = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+      setLeft(remaining)
+      setSilent(!!takeRef.current?.mic.silentFor(6))
+      if (!remaining) { clearInterval(tick); onTimeUp() }
+    }, 200)
+    return () => clearInterval(tick)
+  }, [timed, phase, limitNow])
+
+  const voiceWorks = canRecord()
+  const micFirst = voiceWorks && !micProblem
+  const waitingToAnswer = phase === 'ready' || phase === 'thinking'
+  const writing = phase === 'typing' || phase === 'review'
+  const words = countWords(text)
+  const shortText = words > 0 && words < MIN_WORDS
+
+  const status = reading ? 'Reading the question aloud' : {
+    ready: 'Your turn', thinking: 'Thinking time', opening: 'Waiting for your microphone', recording: 'Listening',
+    transcribing: 'Writing down what you said', failed: 'Your recording is kept', review: 'Check your answer', typing: 'Type your answer', sent: 'Saved',
+  }[phase]
+  const penMode = reading ? 'reading' : phase === 'recording' ? 'listening' : ['transcribing', 'sent'].includes(phase) ? 'writing' : phase === 'failed' ? 'hold' : 'idle'
+
+  const recordButton = (label, first) => (
+    <button className={`btn ${first ? 'rm-primary' : 'rm-secondary'}`} ref={first ? primaryRef : null} onClick={startRecording}><Icon name="mic" />{label}</button>
+  )
+  const typeButton = (label, first) => (
+    <button className={`btn ${first ? 'rm-primary' : 'rm-secondary'}`} ref={first ? primaryRef : null} onClick={startTyping}><Icon name="keyboard" />{label}</button>
+  )
+  const skipButton = <button className="btn rm-quiet" onClick={skip}>Skip question</button>
+
+  return (
+    <>
+      <section className="rm-ask" aria-label="Question">
+        <p className="rm-meta">
+          <span>Question {index + 1} of {session.questions.length}</span>
+          <span>{TYPE_LABELS[type]}{question.skill && question.skill !== 'General' && `: ${question.skill}`}</span>
+        </p>
+        <h1 ref={headingRef} tabIndex={-1} className={question.question.length > 170 ? 'is-long' : ''}>{question.question}</h1>
+        <div className="rm-tools">
+          {canSpeak() && (
+            <>
+              {reading
+                ? <button className="btn rm-tool" onClick={stopReading}><Icon name="stop" />Stop reading</button>
+                : <button className="btn rm-tool" onClick={replay} disabled={muted || !['ready', 'typing', 'review'].includes(phase)}><Icon name="replay" />Replay</button>}
+              <button className="btn rm-tool" aria-pressed={muted} onClick={() => { setMuted(!muted); setPref('muted', !muted); if (!muted) stopReading() }}>
+                <Icon name={muted ? 'muted' : 'speaker'} />{muted ? 'Voice off' : 'Voice on'}
+              </button>
+              <label className="rm-tool rm-speed">
+                <span className="sr-only">Reading speed</span>
+                <select value={speed} disabled={muted} onChange={(e) => { setSpeed(e.target.value); setPref('speed', e.target.value); if (reading) readAloud(e.target.value) }}>
+                  <option value="slower">Slower</option>
+                  <option value="normal">Normal speed</option>
+                  <option value="faster">Faster</option>
+                </select>
+              </label>
+            </>
+          )}
+          {question.jd_reason && <details className="rm-why"><summary>Why this question?</summary><p>{question.jd_reason}</p></details>}
+        </div>
+      </section>
+
+      <section className="rm-answer" aria-label="Your answer">
+        <div className={`rm-sheet is-${phase}`}>
+          <div className="rm-sheet-top">
+            <span role="status">{phase === 'recording' && <i className="rm-dot" />}{status}</span>
+            <span role="timer" className={timed && left <= 10 ? 'is-low' : ''}>
+              {timed ? <>{clock(left)}<span className="rm-left"> left</span></> : waitingToAnswer && `Up to ${answerTime}`}
+            </span>
+          </div>
+          {writing ? (
+            <textarea
+              value={text}
+              onChange={(e) => edit(e.target.value)}
+              autoFocus
+              aria-label="Your answer"
+              placeholder={phase === 'typing' ? 'Write it the way you would say it.' : 'Type your answer here, or record again.'}
+            />
+          ) : (
+            <PenLine mode={penMode} readLevel={readLevel}>
+              {waitingToAnswer && !reading && (
+                <p>{phase === 'thinking' ? 'Pick one real example. Decide the result you will end on.' : 'The clock starts when you do. Take a breath first.'}</p>
+              )}
+            </PenLine>
+          )}
+        </div>
+        <p className="sr-only" aria-live="polite">{timed && left > 0 && (left <= 10 ? '10 seconds left' : left <= 30 && phase !== 'thinking' ? '30 seconds left' : '')}</p>
+
+        <div className="rm-notes">
+          {phase === 'failed' && <Problem>We couldn&apos;t write down your answer. {note}</Problem>}
+          {phase !== 'failed' && note && <p className="rm-note" role="status">{note}</p>}
+          {micProblem && ['ready', 'typing', 'review', 'failed'].includes(phase) && <Problem>{micProblem}</Problem>}
+          {phase === 'recording' && silent && <Problem>We can&apos;t hear you. Check your microphone.</Problem>}
+          {!voiceWorks && phase === 'ready' && <p className="rm-note">This browser can&apos;t record sound, so type your answers.</p>}
+          {writing && <p className="rm-small">{words} {words === 1 ? 'word' : 'words'}{shortText && `. Under ${MIN_WORDS} words counts as not answered.`}</p>}
+          {voiceWorks && phase === 'ready' && (
+            <label className="rm-check">
+              <input type="checkbox" checked={checkFirst} onChange={(e) => { setCheckFirst(e.target.checked); setPref('checkText', e.target.checked) }} />
+              Let me check the text before it&apos;s submitted
+            </label>
+          )}
+        </div>
+      </section>
+
+      <div className="rm-dock" onKeyDown={(e) => { if (e.repeat && e.key === 'Enter') e.preventDefault() }} onClickCapture={ignoreDoubleClick}>
+        {phase === 'ready' && (
+          <>
+            {micFirst ? recordButton('Start answering', true) : typeButton('Type my answer', true)}
+            {micFirst && <button className="btn rm-secondary" onClick={() => { stopReading(); move('thinking', ['ready']) }}>Think for {THINK_SECONDS} s</button>}
+            {micFirst ? typeButton('Type instead', false) : voiceWorks && recordButton('Try the microphone', false)}
+            {skipButton}
+          </>
+        )}
+        {phase === 'thinking' && <>{recordButton('Start answering now', true)}{typeButton('Type instead', false)}</>}
+        {phase === 'opening' && (
+          <>
+            <p className="rm-wait">Allow the microphone if your browser asks.</p>
+            {typeButton('Type instead', false)}
+          </>
+        )}
+        {phase === 'recording' && <button className="btn rm-primary" ref={primaryRef} onClick={finishRecording}><Icon name="stop" />Done answering</button>}
+        {phase === 'transcribing' && <p className="rm-wait"><Spinner label="Working" />Next question in a moment. Scoring happens in the background.</p>}
+        {phase === 'failed' && (
+          <>
+            <button className="btn rm-primary" ref={primaryRef} onClick={transcribe}><Icon name="replay" />Try again</button>
+            {typeButton('Type instead', false)}
+            {recordButton('Record again', false)}
+            {skipButton}
+          </>
+        )}
+        {phase === 'review' && (
+          <>
+            {words > 0 && <button className="btn rm-primary" ref={primaryRef} onClick={() => send(text, spokenFor)}>Submit answer</button>}
+            {voiceWorks && recordButton('Record again', !words)}
+            {skipButton}
+          </>
+        )}
+        {phase === 'typing' && (
+          <>
+            <button className="btn rm-primary" ref={primaryRef} disabled={!words} onClick={() => send(text, null)}>Submit answer</button>
+            {micFirst && !words && recordButton('Answer by voice', false)}
+            {skipButton}
+          </>
+        )}
+      </div>
+    </>
+  )
+}
+
+/** Comes into view by itself: on a phone it can start below the buttons. */
+function Problem({ children }) {
+  const ref = useRef(null)
+  useEffect(() => { ref.current.scrollIntoView({ block: 'nearest' }) }, [])
+  return <p className="rm-note is-bad" role="alert" ref={ref}>{children}</p>
+}
+
+// Every step puts its main button in the same place, so the second half of a
+// double click would press the next step's button.
+function ignoreDoubleClick(e) {
+  if (e.detail > 1) { e.preventDefault(); e.stopPropagation() }
+}
+
+/* The answer sheet. A red pen writes while the question is read aloud, then a
+   blue one writes your voice: the height of each stroke is how loud you are,
+   and silence is a flat line. */
+function PenLine({ mode, readLevel, children }) {
+  const canvasRef = useRef(null)
+  const penRef = useRef(null)
+  const engineRef = useRef(null)
+
+  useEffect(() => {
+    const engine = new PenEngine(canvasRef.current, penRef.current, readLevel)
+    engineRef.current = engine
+    return () => engine.destroy()
+  }, [readLevel])
+  useEffect(() => { engineRef.current.setMode(mode) }, [mode, readLevel])
+
+  return (
+    <div className="rm-paper">
+      <canvas ref={canvasRef} aria-hidden="true" />
+      {children}
+      <svg ref={penRef} className="rm-pen" viewBox="0 0 24 132" aria-hidden="true">
+        <path d="M12 132 8.6 116h6.8z" fill="#c9a44c" />
+        <path d="M12 132l-1.3-5h2.6z" fill="#142036" />
+        <path d="M8.6 116 5 98h14l-3.6 18z" fill="#142036" />
+        <rect className="rm-pen-body" x="5" y="30" width="14" height="68" />
+        <path d="M8 34h2.4v60H8z" fill="#fff" opacity=".35" />
+        <path d="M5 30V10a7 7 0 0 1 14 0v20z" fill="#142036" />
+        <path d="M17 9h4.2v34a2.1 2.1 0 0 1-4.2 0z" fill="#8c98ad" />
+      </svg>
+    </div>
+  )
+}
+
+const ROW = 36
+const MARGIN = 44
+const FIRST_ROW = 1 // leave a line free above, as you would on paper
+const SPEED = 58 // pixels a second along the line
+const LOOP = 3.4 // loops a second, like quick handwriting
+
+class PenEngine {
+  constructor(canvas, pen, readLevel) {
+    this.canvas = canvas
+    this.pen = pen
+    this.readLevel = readLevel
+    this.ctx = canvas.getContext('2d')
+    this.calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const css = getComputedStyle(document.documentElement)
+    this.colors = { rule: css.getPropertyValue('--rule'), blue: css.getPropertyValue('--pen'), red: css.getPropertyValue('--red') }
+    this.mode = 'idle'
+    this.tip = { x: 0, y: 0 }
+    this.clear('blue')
+    this.observer = new ResizeObserver(() => this.resize())
+    this.observer.observe(canvas)
+    this.resize()
+  }
+
+  clear(ink) {
+    this.lines = [[]]
+    this.ink = ink
+    this.x = 0
+    this.phase = 0
+    this.size = 1
+    this.level = 0
+    this.scroll = 0
+    this.fade = 1
+  }
+
+  resize() {
+    const { clientWidth, clientHeight } = this.canvas
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    this.width = clientWidth
+    this.height = clientHeight
+    this.canvas.width = clientWidth * dpr
+    this.canvas.height = clientHeight * dpr
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    const [x, y] = this.penTarget()
+    this.tip = { x, y }
+    this.draw()
+  }
+
+  setMode(mode) {
+    if (mode === this.mode) return
+    const before = this.mode
+    this.mode = mode
+    if (mode === 'reading') this.clear('red')
+    if (mode === 'listening') this.clear('blue')
+    if (mode === 'writing' && before === 'listening' && this.x > 0) this.newLine()
+    this.last = performance.now()
+    cancelAnimationFrame(this.raf)
+    this.raf = requestAnimationFrame(this.frame)
+  }
+
+  newLine() { this.lines.push([]); this.x = this.phase = 0 }
+
+  frame = (now) => {
+    // With reduced motion the line is redrawn a few times a second, without the moving pen.
+    if (this.calm && now - this.last < 250) { this.raf = requestAnimationFrame(this.frame); return }
+    const dt = Math.min(0.3, Math.max(0, (now - this.last) / 1000))
+    this.last = now
+    const writes = ['reading', 'listening', 'writing'].includes(this.mode)
+    if (writes) this.advance(dt, now)
+    if (this.mode === 'idle' && this.lines[0].length) {
+      this.fade -= this.calm ? 1 : dt * 2.5
+      if (this.fade <= 0) this.clear('blue')
+    }
+    const rows = Math.max(1, Math.floor(this.height / ROW))
+    const target = Math.max(0, this.lines.length + FIRST_ROW - rows) * ROW
+    this.scroll = this.calm || Math.abs(target - this.scroll) < 0.5 ? target : this.scroll + (target - this.scroll) * Math.min(1, dt * 7)
+    const arrived = this.movePen(dt)
+    this.draw()
+    const settling = !arrived || this.scroll !== target || (this.mode === 'idle' && this.lines[0].length)
+    if (writes || settling) this.raf = requestAnimationFrame(this.frame)
+  }
+
+  advance(dt, now) {
+    const heard = this.mode === 'writing' ? 0.32 + 0.12 * Math.sin(now / 170) : this.readLevel()
+    this.level += (heard - this.level) * Math.min(1, dt * (heard > this.level ? 28 : 11))
+    const steps = Math.max(1, Math.round(dt * 60))
+    for (let i = 0; i < steps; i++) {
+      const step = dt / steps
+      this.x += SPEED * step
+      // Loops start and end on the line, so pauses stay flat. Each one gets its own height, like letters.
+      if (this.phase > 0 || this.level > 0.06) this.phase += Math.PI * 2 * LOOP * step
+      if (this.phase >= Math.PI * 2) { this.phase = 0; this.size = 0.62 + Math.random() * 0.38 }
+      const height = this.phase ? (0.16 + this.level * 0.84) * 28 * this.size : 0
+      const line = this.lines[this.lines.length - 1]
+      line.push(this.x + Math.sin(this.phase) * height * 0.3, (height * (1 - Math.cos(this.phase))) / 2)
+      if (this.x > this.width - MARGIN - 26) this.newLine()
+    }
+  }
+
+  draw() {
+    const { ctx, width, height, lines } = this
+    if (!width) return
+    ctx.clearRect(0, 0, width, height)
+    ctx.lineWidth = 1
+    ctx.strokeStyle = this.colors.rule
+    ctx.beginPath()
+    for (let y = ROW - (this.scroll % ROW) - 0.5; y < height; y += ROW) { ctx.moveTo(0, y); ctx.lineTo(width, y) }
+    ctx.stroke()
+
+    ctx.lineWidth = 1.9
+    ctx.lineJoin = ctx.lineCap = 'round'
+    ctx.strokeStyle = this.colors[this.ink]
+    ctx.globalAlpha = Math.max(0, this.fade)
+    const base = (row) => (row + FIRST_ROW + 1) * ROW - 2 - this.scroll
+    lines.forEach((line, row) => {
+      const y = base(row)
+      if (y < -ROW || !line.length) return
+      ctx.beginPath()
+      ctx.moveTo(MARGIN + line[0], y - line[1])
+      for (let i = 2; i < line.length; i += 2) ctx.lineTo(MARGIN + line[i], y - line[i + 1])
+      ctx.stroke()
+    })
+    ctx.globalAlpha = 1
+
+    this.pen.style.transform = `translate(${this.tip.x}px, ${this.tip.y}px) rotate(32deg)`
+    this.pen.dataset.ink = this.ink
+  }
+
+  /** Where the tip belongs: on the end of the ink, or laid aside when there is none. */
+  penTarget() {
+    const line = this.lines[this.lines.length - 1]
+    if (!line.length) return [this.width - 90, this.height - 12]
+    const y = (this.lines.length + FIRST_ROW) * ROW - 2 - this.scroll
+    return [MARGIN + line[line.length - 2], y - line[line.length - 1]]
+  }
+
+  /** Follows the ink exactly, glides over larger gaps. Returns true once it is there. */
+  movePen(dt) {
+    const [x, y] = this.penTarget()
+    const far = Math.hypot(x - this.tip.x, y - this.tip.y) > 14
+    const pull = far && !this.calm ? Math.min(1, dt * 14) : 1
+    this.tip.x += (x - this.tip.x) * pull
+    this.tip.y += (y - this.tip.y) * pull
+    return !far
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.raf)
+    this.observer.disconnect()
+  }
+}
+
+const CAMERA_ERRORS = {
+  NotAllowedError: 'Camera access is blocked. Allow it from the icon in the address bar, then try again.',
+  NotReadableError: 'Another app or tab is using your camera. Close it, then try again.',
+  AbortError: 'Another app or tab is using your camera. Close it, then try again.',
+  NotFoundError: 'No camera was found on this device.',
+  OverconstrainedError: 'No camera was found on this device.',
+}
+
+function Camera() {
+  const [wanted, setWanted] = useState(() => getPref('camera', true))
+  const [attempt, setAttempt] = useState(0)
+  const [error, setError] = useState('')
+  const videoRef = useRef(null)
+
+  useEffect(() => {
+    if (!wanted) return
+    let stream = null
+    let over = false
+    const ask = navigator.mediaDevices?.getUserMedia
+      ? navigator.mediaDevices.getUserMedia({ video: { width: 480, facingMode: 'user' } })
+      : Promise.reject(new Error('unsupported'))
+    ask.then(s => {
+      if (over) { s.getTracks().forEach(t => t.stop()); return }
+      stream = s
+      setError('')
+      if (videoRef.current) {
+        videoRef.current.srcObject = s
+        videoRef.current.play?.().catch(() => {})
+      }
+    }).catch(err => {
+      if (!over) setError(CAMERA_ERRORS[err?.name] || "The camera didn't start. Try again, or carry on without it.")
+    })
+    return () => { over = true; stream?.getTracks().forEach(t => t.stop()) }
+  }, [wanted, attempt])
+
+  const choose = (on) => { setWanted(on); setPref('camera', on); setError('') }
+
+  if (!wanted) return (
+    <aside className="rm-cam is-off" aria-label="Camera">
+      <button className="btn rm-tool" onClick={() => choose(true)}><Icon name="camera" />Turn on camera</button>
+    </aside>
+  )
+  return (
+    <aside className={`rm-cam ${error ? 'is-error' : ''}`} aria-label="Camera">
+      {error ? (
+        <>
+          <p>{error} You don&apos;t need it to be scored.</p>
+          <div className="rm-cam-row">
+            <button className="btn rm-tool" onClick={() => setAttempt(attempt + 1)}>Try again</button>
+            <button className="btn rm-tool" onClick={() => choose(false)}>Go without</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <video ref={videoRef} autoPlay muted playsInline aria-label="Your camera" />
+          <button className="btn rm-tool" onClick={() => choose(false)} aria-label="Turn off camera"><Icon name="camera" /><span>Turn off camera</span></button>
+          <p>Only you see this. It isn&apos;t recorded or scored.</p>
+        </>
+      )}
+    </aside>
+  )
+}
+
+function Finish({ room, session, active, waiting, needLogin, finish, finishError, interview }) {
+  const navigate = useNavigate()
+  const headingRef = useRef(null)
+  const { answers, questions } = session
+  const scored = answers.filter(a => a.state === 'scored').length
+  const failed = answers.filter(a => a.state === 'failed').length
+  const allScored = scored === answers.length
+  const building = finish === 'summary' || finish === 'saving'
+
+  useEffect(() => { headingRef.current?.focus(); window.scrollTo(0, 0) }, [])
+  useEffect(() => { if (allScored && finish === 'idle') room.finish() }, [allScored, finish, room])
+
+  const [title, detail] = finish === 'failed' ? ['Your results are safe on this device', `They are not in your history yet. ${finishError}`]
+    : finish === 'nothing' ? ["We couldn't score any of your answers", 'Nothing was added to your history. Your answers are kept on this device, so you can try again now or come back later.']
+      : finish === 'summary' ? ['All done', 'Writing your summary.']
+        : finish === 'saving' ? ['All done', 'Saving your interview.']
+          : failed && !answers.some(a => a.state === 'pending') ? [`${failed} ${failed === 1 ? 'answer' : 'answers'} couldn't be scored`, scored ? 'Your answers are kept. Try scoring again, or finish and see the rest.' : 'Your answers are kept on this device. Try again now, or come back later.']
+            : ['That was the last question', waiting ? 'The scoring service is busy. We will try again in a moment.' : 'Marking your last answers. Your scorecard opens by itself.']
+
+  const label = (a) => (a.state === 'scored' ? (a.result.status === 'not_answered' ? 'No answer' : 'Scored') : a.state === 'failed' ? "Couldn't score" : a.index === active && !waiting ? 'Scoring' : 'Waiting')
+
+  return (
+    <main className="rm-finish">
+      <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
+      <p className="rm-finish-detail" role="status">{building && <Spinner label="Working" />}{detail}</p>
+
+      <ol className="rm-list">
+        {answers.map(a => (
+          <li key={a.index} className={a.result?.status === 'not_answered' ? '' : `is-${a.state}`}>
+            <span className="rm-list-n">{a.index + 1}.</span>
+            <span className="rm-list-q">{questions[a.index].question}</span>
+            <span className="rm-list-state">
+              {a.state === 'scored' && a.result.status !== 'not_answered' && <Icon name="tick" />}
+              {a.state === 'pending' && a.index === active && !waiting && !needLogin && <Spinner label="Scoring" />}
+              {label(a)}
+            </span>
+            {a.state === 'failed' && (
+              <span className="rm-list-fix">{a.error} {!building && <button className="rm-link" onClick={() => room.retry(a.index)}>Try again</button>}</span>
+            )}
+          </li>
+        ))}
+      </ol>
+
+      <div className="rm-dock">
+        {finish === 'failed' && (
+          <>
+            <button className="btn rm-primary" onClick={() => room.finish(true)}>Try saving again</button>
+            <button className="btn rm-secondary" onClick={() => navigate('/scorecard', { state: { interview, unsaved: true } })}>View results anyway</button>
+          </>
+        )}
+        {finish !== 'failed' && !building && failed > 0 && (
+          <button className="btn rm-primary" onClick={() => room.retry()}>{failed > 1 ? 'Try all again' : 'Try again'}</button>
+        )}
+        {finish === 'idle' && !needLogin && scored > 0 && (failed > 0 || waiting) && (
+          <button className="btn rm-secondary" onClick={() => room.finish(true)}>Finish without {answers.length - scored === 1 ? 'it' : 'these'}</button>
+        )}
+      </div>
+    </main>
+  )
+}
+
+const ICONS = {
+  mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" /></>,
+  stop: <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />,
+  keyboard: <><rect x="2.5" y="6" width="19" height="12" rx="2" /><path d="M6.5 10h.01M10.2 10h.01M13.8 10h.01M17.5 10h.01M8 14.2h8" /></>,
+  replay: <path d="M4 5v5h5M4.6 10A8 8 0 1 1 4 14" />,
+  speaker: <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11" />,
+  muted: <path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM16 9.5l5 5M21 9.5l-5 5" />,
+  camera: <><rect x="2.5" y="6.5" width="13" height="11" rx="2" /><path d="M15.5 11l6-3.5v9l-6-3.5" /></>,
+  tick: <path d="M5 12.5l4.5 4.5L19 7" />,
+}
+
+function Icon({ name }) {
+  return <svg className="rm-icon" viewBox="0 0 24 24" aria-hidden="true">{ICONS[name]}</svg>
+}

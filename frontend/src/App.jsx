@@ -1,14 +1,16 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { supabase } from './supabase'
 import { Spinner } from './components/ui'
 import Landing from './pages/Landing'
 import Login from './pages/Login'
 import Signup from './pages/Signup'
-import Dashboard from './pages/Dashboard'
-import InterviewSetup from './pages/InterviewSetup'
-import InterviewRoom from './pages/InterviewRoom'
-import Scorecard from './pages/Scorecard'
+
+// Loaded when needed, so the landing page stays light on slow connections.
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const InterviewSetup = lazy(() => import('./pages/InterviewSetup'))
+const InterviewRoom = lazy(() => import('./pages/InterviewRoom'))
+const Scorecard = lazy(() => import('./pages/Scorecard'))
 
 function App() {
   const [user, setUser] = useState(null)
@@ -29,6 +31,7 @@ function App() {
 
   return (
     <BrowserRouter>
+      <Suspense fallback={<div className="center-screen"><Spinner label="Loading page" /></div>}>
       <Routes>
         <Route path="/" element={<Landing user={user} />} />
         <Route path="/login" element={!user ? <Login /> : <Navigate to="/dashboard" />} />
@@ -40,6 +43,7 @@ function App() {
         <Route path="/scorecard" element={user ? <Scorecard user={user} /> : <Navigate to="/login" />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      </Suspense>
     </BrowserRouter>
   )
 }

@@ -1,0 +1,68 @@
+.lp-hero { display: grid; gap: 40px; padding-top: 48px; padding-bottom: 72px; }
+.lp-hero > *, .lp-split > * { min-width: 0; }
+.lp-pitch h1 { font-size: clamp(2.1rem, 4.2vw, 2.95rem); }
+.lp-pitch p { font-size: 1.12rem; color: var(--ink-2); margin: 18px 0 28px; max-width: 34em; }
+
+.lp-sample { background: var(--sheet); border: 1px solid var(--rule-strong); border-radius: var(--r-lg); padding: 20px; box-shadow: 0 18px 40px -28px rgb(20 32 54 / .45); }
+.lp-sample figcaption { display: grid; gap: 4px; margin-bottom: 14px; }
+.lp-sample figcaption span { color: var(--ink-3); font-size: .92rem; }
+.lp-sheet { padding-right: 16px; }
+.lp-ink { font-family: var(--hand); font-size: 1.2rem; line-height: 32px; color: var(--pen-dark); }
+.lp-note { font-size: 1.1rem; line-height: 32px; }
+.lp-total { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-top: 16px; color: var(--ink-2); }
+
+/* the pen marks, drawn once */
+.lp-sheet mark { background-repeat: no-repeat; -webkit-box-decoration-break: slice; box-decoration-break: slice; }
+.lp-sheet mark.good { background: linear-gradient(var(--hl-good), var(--hl-good)) 0 60% / 100% 78% no-repeat; }
+.lp-sheet mark.fix { text-decoration: none; background: linear-gradient(var(--red), var(--red)) 0 88% / 100% 2px no-repeat; }
+@media (prefers-reduced-motion: no-preference) {
+  .lp-sheet mark.good { animation: lp-hl .8s .5s ease-in-out both; }
+  .lp-note-1 { animation: lp-write .6s 1.2s ease-out both; }
+  .lp-sheet mark.fix { animation: lp-line .6s 1.8s ease-in-out both; }
+  .lp-note-2 { animation: lp-write .6s 2.3s ease-out both; }
+}
+@keyframes lp-hl { from { background-size: 0 78%; } }
+@keyframes lp-line { from { background-size: 0 2px; } }
+@keyframes lp-write { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 -5% 0 0); } }
+
+.lp-band { background: var(--sheet); border-block: 1px solid var(--rule); }
+.lp-split { display: grid; gap: 40px; padding-top: 64px; padding-bottom: 64px; }
+.lp-text h2 { margin-bottom: 16px; }
+.lp-text > p { color: var(--ink-2); margin-bottom: 14px; max-width: 36em; }
+.lp-text .lp-small { font-size: .95rem; margin: 18px 0 0; }
+.lp-rules { list-style: none; display: grid; gap: 12px; margin-top: 22px; }
+.lp-rules li { padding-left: 16px; border-left: 2px solid var(--margin-line); max-width: 36em; }
+.lp-marks h3 { padding-bottom: 12px; border-bottom: 2px solid var(--ink); }
+
+.lp-steps { padding-left: 1.4em; display: grid; gap: 16px; max-width: 37em; }
+.lp-steps li { padding-left: 6px; color: var(--ink-2); }
+.lp-steps b { color: var(--ink); }
+.lp-steps li::marker { color: var(--ink); font-weight: 650; font-family: var(--display); }
+
+.lp-paper { align-self: start; background: var(--sheet); border: 1px solid var(--rule-strong); padding: 24px 24px 12px; }
+.lp-paper figcaption { font-family: var(--display); font-weight: 650; font-size: 1.05rem; padding-bottom: 12px; border-bottom: 2px solid var(--ink); }
+.lp-paper ol { padding-left: 1.4em; }
+.lp-paper li { padding: 14px 0 14px 6px; }
+.lp-paper li + li { border-top: 1px solid var(--rule); }
+.lp-paper li span { color: var(--ink-3); font-size: .92rem; }
+
+.lp-close { background: var(--pen-dark); color: #fff; }
+.lp-close .wrap { padding-top: 56px; padding-bottom: 60px; }
+.lp-close p { margin: 10px 0 24px; color: #dfe4fc; }
+.lp-close .btn { background: #fff; color: var(--pen-dark); }
+.lp-close .btn:hover { background: var(--pen-tint); }
+.lp-close .btn:focus-visible { outline-color: #fff; }
+.lp-foot { padding-top: 24px; padding-bottom: 32px; color: var(--ink-3); font-size: .95rem; }
+
+@media (min-width: 640px) {
+  .lp-row { display: grid; grid-template-columns: minmax(0, 1fr) 168px; gap: 20px; }
+}
+@media (min-width: 960px) {
+  .lp-hero { grid-template-columns: minmax(0, 9fr) minmax(0, 11fr); gap: 48px; align-items: center; padding-top: 72px; padding-bottom: 88px; }
+  .lp-split { grid-template-columns: 1fr 1fr; gap: 72px; padding-top: 80px; padding-bottom: 80px; }
+}
+@media (max-width: 480px) {
+  .lp-sample { padding: 14px; }
+  .lp-sheet { padding-left: 32px; }
+  .lp-sheet::before { left: 20px; }
+}

@@ -1,0 +1,21 @@
+.au-page { display: flex; flex-direction: column; }
+.au-top { padding: 20px 24px; }
+.au-main { flex: 1; display: grid; place-items: center; padding: 8px 16px 72px; }
+.au-card { position: relative; width: 100%; max-width: 440px; padding: 32px 32px 28px 56px; }
+/* the red margin line of an answer sheet */
+.au-card::before { content: ''; position: absolute; left: 30px; top: 0; bottom: 0; width: 1.5px; background: var(--margin-line); }
+.au-card h1 { font-size: 1.75rem; margin-bottom: 22px; }
+.au-card h1 + p { margin: -10px 0 22px; color: var(--ink-2); }
+.au-or { display: flex; align-items: center; gap: 12px; margin: 20px 0 14px; font-size: .9rem; color: var(--ink-3); }
+.au-or::before, .au-or::after { content: ''; flex: 1; height: 1px; background: var(--rule); }
+.au-error { margin-bottom: 16px; }
+.au-switch { margin-top: 20px; color: var(--ink-2); font-size: .95rem; }
+.au-done { display: grid; gap: 14px; }
+.au-done b { overflow-wrap: anywhere; }
+.au-done .btn { margin-top: 6px; }
+@media (max-width: 480px) {
+  .au-top { padding: 16px; }
+  .au-main { place-items: start center; }
+  .au-card { padding: 24px 18px 22px 36px; }
+  .au-card::before { left: 18px; }
+}

@@ -1,0 +1,13 @@
+.ma { display: grid; gap: 14px; }
+.ma-sheet { color: var(--pen-dark); min-width: 0; align-self: start; }
+.ma-sheet p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 32px; font-size: 1.03rem; }
+.ma-sheet sup { color: var(--red); font-weight: 700; font-size: .8rem; line-height: 0; margin-left: 1px; display: inline-block; text-decoration: none; }
+.ma-notes { list-style: none; display: grid; gap: 12px; align-content: start; }
+.ma-notes li { display: flex; gap: 10px; break-inside: avoid; font-size: .96rem; }
+.ma-n { color: var(--red); font-weight: 700; }
+.ma-notes p { min-width: 0; overflow-wrap: anywhere; }
+.ma-loose { margin-top: 16px; }
+@media (min-width: 860px) {
+  .ma-noted { grid-template-columns: minmax(0, 1fr) 250px; gap: 24px; }
+  .ma-notes { padding-top: 8px; }
+}

@@ -1,5 +1,5 @@
 # Fully pinned so pip installs without backtracking (an unpinned set made Render's build time out).
-# Direct dependencies: fastapi, uvicorn, python-dotenv, langchain-groq, supabase (+ its pinned client libs), python-multipart, numpy.
+# Direct dependencies: fastapi, uvicorn, python-dotenv, langchain-groq, groq, supabase (+ its pinned client libs), python-multipart, numpy.
 # Regenerate: uv pip compile --universal --python-version 3.10 requirements.in -o requirements.txt
 annotated-doc==0.0.6 ; python_full_version < '3.11'
 annotated-doc==0.0.7 ; python_full_version >= '3.11'
