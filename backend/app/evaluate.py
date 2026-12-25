@@ -377,7 +377,8 @@ def _was_said(name: str, said: list) -> bool:
 ORDINAL = re.compile(r"(?:st|nd|rd|th)\b", re.IGNORECASE)
 ORDINAL_WORDS = dict(enumerate("first second third fourth fifth sixth seventh eighth ninth tenth".split(), 1))
 # Capitalised words in the middle of a sentence: names of tools, companies and places.
-NAMES = re.compile(r"(?<=[a-z,;:] )(?!I\b)[A-Z][\w+#]*(?: [A-Z][\w+#]*)*")
+# A single letter and a hyphen start a term, such as "B-tree", not a name.
+NAMES = re.compile(r"(?<=[a-z,;:] )(?!I\b|[A-Z][-\u2010\u2011])[A-Z][\w+#]*(?: [A-Z][\w+#]*)*")
 
 
 def remove_invented_facts(improved: str, answer: str, known: str = "", strict_names: bool = True) -> str:

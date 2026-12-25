@@ -404,6 +404,8 @@ def test_tidied_quotes_still_match(quote, answer, found):
     ("It ran 24/7 on v2.0 of the app.", "it ran always", True, "It ran 24/7 on v2.0 of the app."),
     ("I cached it with Redis on AWS.", "I cached it", True, "I cached it with [name] on [name]."),
     ("I cached it with Redis.", "i used redis", True, "I cached it with Redis."),
+    ("I added a B-tree index and a B\u2011tree lookup.", "I added a index", True, "I added a B-tree index and a B\u2011tree lookup."),
+    ("I wrote it in C for speed.", "I wrote it", True, "I wrote it in [name] for speed."),
     ("It opens a connection with TCP.", "it opens a connection", False, "It opens a connection with TCP."),
 ])
 def test_more_invented_facts(improved, answer, strict, expected):
