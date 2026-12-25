@@ -22,7 +22,7 @@ from langchain_groq import ChatGroq
 from app.evaluate import find_quote
 from app.llm_json import AIError, invoke_json
 from app.resume import remove_contacts
-from app.words import normalize
+from app.words import normalize, words
 
 load_dotenv()
 
@@ -304,14 +304,40 @@ def _general_question(slot: str, asked: set) -> dict:
     }
 
 
-MIN_RESUME_QUOTE_WORDS = 3  # "Hospital Management System"; one or two words could be a heading
+MIN_RESUME_QUOTE_WORDS = 3  # "Hospital Management System"; two words only as a title
 MAX_RESUME_QUOTE_WORDS = 25
+SECTION_WORDS = set("""about academic achievements activities awards background certifications computer contact coursework
+curricular declaration details education experience extracurricular hobbies information internship internships interests
+key languages objective personal positions professional profile programming projects publications qualification
+qualifications responsibility skills soft strengths summary technical technologies tools training work""".split())
+
+
+def _two_word_title(quote: str, resume: str) -> str:
+    """"Fest Website" when it is a heading in the resume or a name in a sentence; "" for a section, a skill list or
+    the student's own name, which is the first line."""
+    title = quote.split()
+    if len(title) != 2 or re.search(r"[,;:|/]", quote) or SECTION_WORDS & {w.key for w in words(quote)}:
+        return ""
+    pattern = r"\s+".join(map(re.escape, title))
+    for line in [x.strip(" •·*-") for x in resume.split("\n") if x.strip()][1:]:
+        found = re.match(rf"{pattern}(?=\s*(?:$|[(\[|:\d–-]))", line, re.IGNORECASE)
+        if not found and all(w[0].isupper() for w in title):
+            found = re.search(rf"(?<=[a-z] ){pattern}(?!\w)", line)
+        if found:
+            return found.group()
+    return ""
 
 
 def _resume_words(quote: str, resume: str) -> str:
     """The words of the resume that the model says a question is about; "" when they are not in it."""
-    found = find_quote(quote, resume, MIN_RESUME_QUOTE_WORDS).split()
-    return " ".join(found[:MAX_RESUME_QUOTE_WORDS])
+    def find(text):
+        return find_quote(text, resume, MIN_RESUME_QUOTE_WORDS) or _two_word_title(text, resume)
+
+    found = find(quote)
+    if not found:  # "Title: what was done", where the model left out the dates or tools in between
+        parts = [find(p) for p in re.split(r"\n|: | [-–] ", quote)]
+        found = max(parts, key=len) if all(parts) else ""
+    return " ".join(found.split()[:MAX_RESUME_QUOTE_WORDS])
 
 
 def _place(plan: list, slots: list, returned, resume: str = "") -> None:

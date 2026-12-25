@@ -16,9 +16,11 @@ function fileProblem(file) {
   return ''
 }
 
-/** Upload or paste a resume. The text is kept on this device by lib/resume.js; the page holds it as `text`. */
-export function ResumeField({ userId, text, setText, reading, setReading }) {
-  const [error, setError] = useState('')
+/** Upload or paste a resume. The text is kept on this device by lib/resume.js; the page holds it as `text`.
+    `onFailed(true)` = a file could not be used, `onFailed(false)` = that is settled. */
+export function ResumeField({ userId, text, setText, reading, setReading, onFailed }) {
+  const [error, showError] = useState('')
+  const setError = (message) => { showError(message); onFailed(!!message) }
   const [note, setNote] = useState('') // what to know about the text that was just read
   const [slow, setSlow] = useState(false)
   const [stored, setStored] = useState(true)
@@ -113,7 +115,7 @@ export function ResumeField({ userId, text, setText, reading, setReading }) {
           aria-describedby="resume-hint resume-privacy" onChange={(e) => { setError(''); change(e.target.value) }}
         />
         <div id="resume-hint" className="hint" role="status">
-          {note && <p className="su-warn">{note}</p>}
+          {note && words > 0 && <p className="su-warn">{note}</p>}
           {words > 0 && (
             <p>
               {words} {words === 1 ? 'word' : 'words'}.{limit && <span className="su-warn"> {limit}.</span>}

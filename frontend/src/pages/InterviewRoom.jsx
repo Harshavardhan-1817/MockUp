@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, useBlocker, useLocation, useNavigate } from 'react-router-dom'
-import { supabase } from '../supabase'
 import { api } from '../lib/api'
+import { signOut } from '../lib/authErrors'
 import { TYPE_LABELS } from '../lib/levels'
 import { MAX_CHARS, countWords, limitNote } from '../lib/limits'
 import { own, owned } from '../lib/owned'
@@ -42,13 +42,14 @@ export default function InterviewRoom({ user }) {
   const launch = owned(user, state)
   const navigate = useNavigate()
   const [room] = useState(() => openRoom(user.id, launch, key))
-  const { session, active, waiting, offline, needLogin, elsewhere, finish, finishError, interview, offer } = useSyncExternalStore(room.subscribe, room.getState)
+  const { session, active, waiting, offline, needLogin, elsewhere, tabCheck, finish, finishError, interview, offer } = useSyncExternalStore(room.subscribe, room.getState)
   // Arriving without questions means a refresh or the Resume button.
   const [resumedAt] = useState(() => (launch?.questions || !session ? null : turnOf(session)))
   const [unsaved, setUnsaved] = useState(false)
   // Asks before every way out inside the app: links, the back button and the phone's back gesture.
   const blocker = useBlocker(unsaved)
   const [signingIn, setSigningIn] = useState(false)
+  const [signOutError, setSignOutError] = useState('')
   const [micProblem, setMicProblem] = useState('')
 
   useEffect(() => {
@@ -86,6 +87,20 @@ export default function InterviewRoom({ user }) {
     </div>
   )
 
+  if (elsewhere === 'busy') return (
+    <div className="rm rm-center">
+      <div className="rm-message">
+        <h1>You are giving an answer in another tab</h1>
+        <p>This interview is open there. Finish that answer first, then you can continue here.</p>
+        <p>If you closed that tab, continue here. An answer that wasn&apos;t submitted there may be lost.</p>
+        {tabCheck === 'refused' && <p className="rm-note is-bad" role="alert">The other tab is still taking your answer. Go to that tab and finish it first.</p>}
+        <button className="btn rm-primary" onClick={room.takeOver} aria-disabled={tabCheck === 'asking'}>
+          {tabCheck === 'asking' ? <><Spinner label="Checking" />Checking the other tab</> : 'Continue in this tab'}
+        </button>
+      </div>
+    </div>
+  )
+
   if (elsewhere) return (
     <div className="rm rm-center">
       <div className="rm-message">
@@ -115,6 +130,12 @@ export default function InterviewRoom({ user }) {
   const asking = openFollowUp(session)
   const now = asking ? asking.index : session.currentQ
   const done = now >= total
+  // App.jsx shows the login page once this worked. The answers stay on this device.
+  const signInAgain = async () => {
+    const problem = await signOut()
+    setSignOutError(problem)
+    if (problem) setSigningIn(false)
+  }
   const leaving = unsaved && (blocker.state === 'blocked' ? { stay: blocker.reset, go: blocker.proceed }
     : signingIn && { stay: () => setSigningIn(false), go: signInAgain })
 
@@ -126,14 +147,19 @@ export default function InterviewRoom({ user }) {
         {!!session.answers.length && !done && <span className="rm-scored">{scored} of {session.answers.length} scored</span>}
         <Link className="btn rm-quiet" to="/dashboard">Leave</Link>
       </header>
-      {leaving && <LeaveDialog onStay={leaving.stay} onLeave={leaving.go} />}
+      {leaving && (
+        <LoseDialog
+          title="Leave without this answer?" detail="The answer you are giving now isn't saved yet and will be lost. Your earlier answers are kept."
+          stay="Stay here" leave="Leave" onStay={leaving.stay} onLeave={leaving.go}
+        />
+      )}
       <ol className="rm-progress" aria-hidden="true">
         {session.questions.map((_, i) => <li key={i} className={i < now ? 'is-done' : i === now ? 'is-now' : ''} />)}
       </ol>
 
       {needLogin && (
         <div className="rm-banner" role="alert">
-          <span>Your login expired. Your answers are saved on this device. Sign in again to get them scored.</span>
+          <span>Your login expired. Your answers are saved on this device. {signOutError || 'Sign in again to get them scored.'}</span>
           <button className="btn rm-secondary" onClick={() => (unsaved ? setSigningIn(true) : signInAgain())}>Sign in again</button>
         </div>
       )}
@@ -151,7 +177,7 @@ export default function InterviewRoom({ user }) {
               session={session}
               main={asking}
               resumed={resumedAt === turn}
-              setUnsaved={(value) => { setUnsaved(value); if (!value) setSigningIn(false) }}
+              setUnsaved={(value) => { setUnsaved(value); room.setBusy(value); if (!value) setSigningIn(false) }}
               micProblem={micProblem}
               setMicProblem={setMicProblem}
             />
@@ -163,10 +189,8 @@ export default function InterviewRoom({ user }) {
   )
 }
 
-const signInAgain = () => supabase.auth.signOut({ scope: 'local' }) // App.jsx then shows the login page
-
 /** Recording goes on behind it, so staying loses nothing. */
-function LeaveDialog({ onStay, onLeave }) {
+function LoseDialog({ title, detail, stay, leave, onStay, onLeave }) {
   const ref = useRef(null)
   useEffect(() => {
     const dialog = ref.current
@@ -175,11 +199,11 @@ function LeaveDialog({ onStay, onLeave }) {
   }, [])
   return (
     <dialog className="rm-dialog" ref={ref} aria-labelledby="rm-leave" onCancel={(e) => { e.preventDefault(); onStay() }}>
-      <h2 id="rm-leave">Leave without this answer?</h2>
-      <p>The answer you are giving now isn&apos;t saved yet and will be lost. Your earlier answers are kept.</p>
+      <h2 id="rm-leave">{title}</h2>
+      <p>{detail}</p>
       <div className="rm-row">
-        <button className="btn rm-primary" autoFocus onClick={onStay}>Stay here</button>
-        <button className="btn rm-secondary" onClick={onLeave}>Leave</button>
+        <button className="btn rm-primary" autoFocus onClick={onStay}>{stay}</button>
+        <button className="btn rm-secondary" onClick={onLeave}>{leave}</button>
       </div>
     </dialog>
   )
@@ -226,14 +250,18 @@ function Hints({ hints, shown, onMore }) {
   const lastRef = useRef(null)
   const before = useRef(shown)
   useEffect(() => {
-    if (shown > before.current) lastRef.current?.scrollIntoView({ block: 'nearest' })
+    if (shown > before.current) {
+      // The last hint takes the button away, and the focus with it.
+      if (shown === hints.length) lastRef.current?.focus({ preventScroll: true })
+      lastRef.current?.scrollIntoView({ block: 'nearest' })
+    }
     before.current = shown
-  }, [shown])
+  }, [shown, hints.length])
   return (
     <div className="rm-hints" onClickCapture={ignoreDoubleClick}>
       <ol aria-live="polite" aria-label="Hints">
         {hints.slice(0, shown).map((hint, i) => (
-          <li key={hint.label} ref={i === shown - 1 ? lastRef : null}>
+          <li key={hint.label} tabIndex={-1} ref={i === shown - 1 ? lastRef : null}>
             <b>{hint.label}</b>
             {hint.points ? <ul>{hint.points.map((p, j) => <li key={j}>{p}</li>)}</ul> : <p>{hint.text}</p>}
           </li>
@@ -266,8 +294,11 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
   const [typedFor, setTypedFor] = useState(0) // seconds, only a guide
   const [text, setText] = useState(session.draft)
   const [spokenFor, setSpokenFor] = useState(session.draftDuration) // seconds of speech behind the text, null when typed
-  const [note, setNote] = useState(resumed ? 'Picked up where you left off.' : '')
+  const [note, setNote] = useState('')
+  const [opening, setOpening] = useState(resumed ? 'Picked up where you left off.' : '') // what to know at the start, above the question
+  const [more, setMore] = useState(false) // on a phone, what is folded away while answering
   const [silent, setSilent] = useState(false)
+  const [skipping, setSkipping] = useState(false) // asking before an answer is thrown away
   const [muted, setMuted] = useState(() => getPref('muted', false))
   const [speed, setSpeed] = useState(() => getPref('speed', 'normal'))
   const [checkFirst, setCheckFirst] = useState(() => getPref('checkText', false))
@@ -279,12 +310,16 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
   const takeRef = useRef(null) // {mic, recorder} while recording
   const audioRef = useRef(null) // last recording, kept until its text is safe
   const headingRef = useRef(null)
+  const boxRef = useRef(null)
+  const dockRef = useRef(null)
   const primaryRef = useRef(null)
 
   const move = (to, from) => {
     if (from && !from.includes(phaseRef.current)) return false
     phaseRef.current = to
     setPhase(to)
+    setMore(false)
+    if (!['ready', 'thinking'].includes(to)) setOpening('')
     if (limits[to]) setLeft(limits[to])
     setUnsaved(['recording', 'transcribing', 'failed'].includes(to))
     return true
@@ -296,8 +331,8 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
       speed: atSpeed,
       onEnd: (reason) => {
         setReading(false)
-        if (reason === 'blocked') setNote(n => `${n} Press Replay to hear the question.`.trim())
-        if (reason === 'unavailable' && ((index === 0 && !followUp) || resumed)) setNote(n => `${n} This browser can't read the question aloud, so read it on screen.`.trim())
+        if (reason === 'blocked') setOpening(n => `${n} Press Replay to hear the question.`.trim())
+        if (reason === 'unavailable' && ((index === 0 && !followUp) || resumed)) setOpening(n => `${n} This browser can't read the question aloud, so read it on screen.`.trim())
       },
     })
   }
@@ -323,6 +358,22 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
   useEffect(() => {
     if (!document.activeElement || document.activeElement === document.body) primaryRef.current?.focus({ preventScroll: true })
   }, [phase])
+
+  // The buttons at the bottom cover what is behind them, and an opening keyboard moves them up.
+  const writing = phase === 'typing' || phase === 'review'
+  const showBox = useCallback(() => {
+    if (!boxRef.current) return
+    const box = boxRef.current.getBoundingClientRect()
+    const limit = dockRef.current.getBoundingClientRect().top - 12
+    const hidden = box.top + Math.min(box.height, Math.max(72, limit - 12)) - limit
+    if (hidden > 0) window.scrollBy(0, hidden)
+  }, [])
+  useEffect(() => {
+    if (!writing) return
+    showBox()
+    window.addEventListener('resize', showBox)
+    return () => window.removeEventListener('resize', showBox)
+  }, [writing, showBox])
 
   // Phones dim and lock after a while without touches, which would end the recording.
   useEffect(() => {
@@ -419,7 +470,7 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
     setSpokenFor(null)
   }
 
-  const edit = (value) => { setText(value); room.saveDraft(value, spokenFor) }
+  const edit = (value) => { setText(value); setOpening(''); setMore(false); room.saveDraft(value, spokenFor) }
 
   // The room moves to the next question as soon as the answer is stored.
   function send(answer, seconds) {
@@ -430,7 +481,8 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
     const submit = followUp ? room.submitFollowUp : room.submit
     submit(index, { text: answer, duration: seconds, typed: seconds === null })
   }
-  const skip = () => send('', null)
+  const hasAnswer = phase === 'failed' || (['typing', 'review'].includes(phase) && !!text.trim())
+  const skip = () => (hasAnswer ? setSkipping(true) : send('', null))
 
   // One clock for thinking and speaking. Typing is never cut off.
   const timed = phase === 'thinking' || phase === 'recording'
@@ -460,7 +512,6 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
   const voiceWorks = canRecord()
   const micFirst = voiceWorks && !micProblem
   const waitingToAnswer = phase === 'ready' || phase === 'thinking'
-  const writing = phase === 'typing' || phase === 'review'
   const words = countWords(text)
   const nearLimit = limitNote(text.length)
   const shortText = words > 0 && words < fewest
@@ -477,12 +528,20 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
   const typeButton = (label, first) => (
     <button className={`btn ${first ? 'rm-primary' : 'rm-secondary'}`} ref={first ? primaryRef : null} onClick={startTyping}><Icon name="keyboard" />{label}</button>
   )
-  const skipButton = <button className="btn rm-quiet" onClick={skip}>{followUp ? 'Skip follow-up' : 'Skip question'}</button>
+  const skipButton = <button className="btn rm-quiet" onClick={skip}><span>Skip<span className="rm-word"> {followUp ? 'follow-up' : 'question'}</span></span></button>
+  // On phones the answer gets the room: see .is-compact in the CSS.
+  const compact = waitingToAnswer ? '' : ` is-compact${writing ? ' is-writing' : ''}${more ? ' is-open' : ''}`
 
   return (
     <>
-      <section className={`rm-ask${followUp ? ' is-follow-up' : ''}`} aria-label={followUp ? 'Follow-up question' : 'Question'}>
+      <section className={`rm-ask${compact}`} aria-label={followUp ? 'Follow-up question' : 'Question'}>
         <TurnLabel session={session} index={index} followUp={!!followUp} />
+        {compact && (
+          <button className="rm-more" aria-expanded={more} onClick={() => setMore(!more)}>
+            {more ? 'Show less' : writing && session.hints > 0 && hints.length > 0 ? 'Show hints' : 'Show more'}
+          </button>
+        )}
+        {opening && <p className="rm-note rm-opening" role="status">{opening}</p>}
         {followUp?.quote && <p className="rm-said"><span>You said</span> <q>{followUp.quote}</q></p>}
         <h1 ref={headingRef} tabIndex={-1} className={asked.length > 170 ? 'is-long' : ''}>{asked}</h1>
         <div className="rm-tools">
@@ -521,7 +580,7 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
         {hints.length > 0 && <Hints hints={hints} shown={session.hints} onMore={() => room.showHint(index)} />}
       </section>
 
-      <section className="rm-answer" aria-label="Your answer">
+      <section className={`rm-answer${compact}`} aria-label="Your answer">
         <div className={`rm-sheet is-${phase}`}>
           <div className="rm-sheet-top">
             <span role="status">{phase === 'recording' && <i className="rm-dot" />}{status}</span>
@@ -533,9 +592,11 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
           </div>
           {writing ? (
             <textarea
+              ref={boxRef}
               value={text}
               maxLength={MAX_CHARS}
               onChange={(e) => edit(e.target.value)}
+              onFocus={() => setMore(false)}
               autoFocus
               aria-label="Your answer"
               placeholder={phase === 'typing' ? 'Write it the way you would say it.' : 'Type your answer here, or record again.'}
@@ -544,7 +605,7 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
             <PenLine mode={penMode} readLevel={readLevel}>
               {waitingToAnswer && !reading && (
                 <p>{phase === 'thinking' ? 'Pick one real example. Decide the result you will end on.'
-                  : followUp ? 'A short answer is enough. It is marked together with your first one. Skipping it costs nothing.'
+                  : followUp ? 'A short answer is enough. It is marked together with your first one.'
                   : micFirst ? 'The clock starts when you do. Take a breath first.' : 'Take your time. There is no limit when you type.'}</p>
               )}
             </PenLine>
@@ -575,9 +636,10 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
         </div>
       </section>
 
-      <div className="rm-dock" onKeyDown={(e) => { if (e.repeat && e.key === 'Enter') e.preventDefault() }} onClickCapture={ignoreDoubleClick}>
+      <div className={`rm-dock${compact}`} ref={dockRef} onKeyDown={(e) => { if (e.repeat && e.key === 'Enter') e.preventDefault() }} onClickCapture={ignoreDoubleClick}>
         {phase === 'ready' && (
           <>
+            {followUp && <p className="rm-small rm-free">Skipping this follow-up costs nothing.</p>}
             {micFirst ? recordButton('Start answering', true) : typeButton('Type my answer', true)}
             {micFirst && !followUp && <button className="btn rm-secondary" onClick={() => { stopReading(); move('thinking', ['ready']) }}>Think for {THINK_SECONDS} s</button>}
             {micFirst ? typeButton('Type instead', false) : voiceWorks && recordButton('Try the microphone', false)}
@@ -612,11 +674,18 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
         {phase === 'typing' && (
           <>
             <button className="btn rm-primary" ref={primaryRef} disabled={!words} onClick={() => send(text, null)}>Submit answer</button>
-            {micFirst && !words && recordButton('Answer by voice', false)}
+            {micFirst && !words && recordButton(<span><span className="rm-word">Answer by </span><span className="rm-voice">voice</span></span>, false)}
             {skipButton}
           </>
         )}
       </div>
+      {skipping && (
+        <LoseDialog
+          title={followUp ? 'Skip this follow-up?' : 'Skip this question?'}
+          detail={phase === 'failed' ? 'Your recording for it will be deleted.' : 'What you wrote for it will be deleted.'}
+          stay="Keep my answer" leave="Skip and delete" onStay={() => setSkipping(false)} onLeave={() => send('', null)}
+        />
+      )}
     </>
   )
 }

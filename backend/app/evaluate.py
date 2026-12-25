@@ -361,6 +361,12 @@ def _rubric_text(rubric) -> str:
     return "\n".join(lines)
 
 
+def dicts(value) -> list:
+    """The objects in a list from the AI or the browser. A single object counts as a list of one."""
+    value = [value] if isinstance(value, dict) else value
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
 def _invoke_json(prompt: str, check=None):
     return invoke_json(llm, prompt, attempts=2, label="Evaluation", check=check)
 
@@ -463,21 +469,64 @@ def shorten_about(about: str, answers: list) -> str:
     return "\n".join(pieces[i] for i in sorted(kept))
 
 
-def check_company_facts(items, answers: list, about: str, whole_page: bool = True) -> list:
+def _numbers(text: str) -> set:
+    """The numbers in a text. "One" in "one of the best" is not a number."""
+    return {w.key for w in words(text) if w.key[0].isdigit() and (w.key != "1" or text[w.start].isdigit())}
+
+
+def _find_on_page(quote: str, about: str) -> str:
+    """The page's own words, "" if they are not there. One or two words need a number or a name in them."""
+    found = find_quote(quote, about)
+    plain = _plain(quote)
+    if found or not plain:
+        return found
+    if len(plain) > 1:
+        found = find_quote(quote, about, 2)
+        return found if _numbers(found) or NAMES.search(found) else ""
+    return next((about[w.start:w.end] for w in words(about) if w.key == plain[0].key
+                 and (w.key[0].isdigit() or NAMES.match(about, w.start))), "")
+
+
+def _verdict_fits(verdict: str, quote: str, page_quote: str) -> bool:
+    """False when the two texts themselves speak against the AI's verdict."""
+    said, page = ({w.key for w in _plain(t)} for t in (quote, page_quote))
+    if verdict == "matches":
+        numbers, page_numbers = _numbers(quote), _numbers(page_quote)
+        if len(page) == 1 and not page <= said:
+            return False  # one word that the student did not say backs up nothing
+        return not (numbers - page_numbers and page_numbers - numbers)
+    same_sense = bool(said & NEGATIONS) == bool(page & NEGATIONS)
+    return not (same_sense and (said <= page or page <= said))  # nothing in it differs
+
+
+def _is_on_page(quote: str, about: str, company_name: str) -> bool:
+    """True when every number and name in the quote, apart from the company's own, is on the page."""
+    page = [w.key for w in raw_words(about)]
+    own = {w.key for w in raw_words(company_name)}
+    names = {w.key for m in NAMES.finditer(quote) for w in raw_words(m.group())} - own
+    numbers = _numbers(quote)
+    return bool(names or numbers) and numbers <= _numbers(about) and all(_was_said(n, page) for n in names)
+
+
+def check_company_facts(items, answers: list, about: str, whole_page: bool = True, company_name: str = "") -> list:
     """The AI's comparison with the company's page, keeping only what can be backed up:
     the student really said it, and "matches" or "differs" has real words from the page.
+    Anything else is dropped, never turned into another verdict.
     When the AI did not see the whole page, nobody can say that something is not on it."""
     checks, seen = [], set()
-    for item in items if isinstance(items, list) else []:
-        if not isinstance(item, dict) or item.get("verdict") not in ("matches", "differs", "not_on_page"):
-            continue
+    for item in dicts(items):
+        verdict = item.get("verdict")
         quote = find_in_answers(str(item.get("quote") or ""), answers)
-        verdict = item["verdict"]
-        page_quote = "" if verdict == "not_on_page" else find_quote(str(item.get("page_quote") or ""), about)
-        if not page_quote:
-            verdict = "not_on_page"
-        if not quote or normalize(quote) in seen or (verdict == "not_on_page" and not whole_page):
+        if verdict not in ("matches", "differs", "not_on_page") or not quote or normalize(quote) in seen:
             continue
+        page_quote = ""
+        if verdict == "not_on_page":
+            if not whole_page or _is_on_page(quote, about, company_name):
+                continue
+        else:
+            page_quote = _find_on_page(str(item.get("page_quote") or ""), about)
+            if not page_quote or not _verdict_fits(verdict, quote, page_quote):
+                continue
         seen.add(normalize(quote))
         checks.append({"quote": quote, "page_quote": page_quote, "verdict": verdict})
     return checks[:MAX_COMPANY_CHECKS]
@@ -673,14 +722,12 @@ Return ONLY valid JSON:
 
     strengths = [
         {"quote": own_words(s), "why": str(s.get("why") or "")}
-        for s in (data.get("strengths") or [])
-        if isinstance(s, dict) and own_words(s)
+        for s in dicts(data.get("strengths")) if own_words(s)
     ][:2]
     fixes = [
         {"quote": own_words(f), "issue": str(f.get("issue") or ""), "fix": str(f.get("fix") or "")}
-        for f in (data.get("fixes") or [])[:2]
-        if isinstance(f, dict)
-    ]
+        for f in dicts(data.get("fixes"))
+    ][:2]
 
     return {
         "status": "answered",
@@ -699,6 +746,7 @@ Return ONLY valid JSON:
         "delivery": delivery,
         **({"company_check": check_company_facts(
             data.get("company_check"), answers, about, whole_page=shorten_about(about, answers) == about,
+            company_name=company_name,
         ) if about else []} if q_type == "company" else {}),
     }
 
@@ -727,9 +775,6 @@ def summarize_session(results: list, role: str, difficulty: str) -> dict:
             }],
             "next_session": "Try a 3-question practice session and answer every question, even briefly.",
         }
-
-    def dicts(value) -> list:  # results come back from the browser and can be incomplete
-        return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
     # Rubric items that were weak most often across answered questions.
     weak = {}
@@ -770,12 +815,13 @@ Return ONLY valid JSON:
 }}
 "focus" must have exactly 2 items (or 1 if only one real problem)."""
     data = _invoke_json(prompt)
+    strengths = data.get("strengths")
     return {
         "headline": str(data.get("headline") or ""),
-        "strengths": [str(s) for s in (data.get("strengths") or [])][:2],
+        "strengths": [s for s in strengths if isinstance(s, str) and s.strip()][:2] if isinstance(strengths, list) else [],
         "focus": [
             {"area": str(f.get("area") or ""), "why": str(f.get("why") or ""), "how": str(f.get("how") or "")}
-            for f in (data.get("focus") or []) if isinstance(f, dict)
+            for f in dicts(data.get("focus"))
         ][:2],
         "next_session": str(data.get("next_session") or ""),
     }

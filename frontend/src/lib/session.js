@@ -21,6 +21,14 @@ const keyFor = (userId) => `mockup:interview:${userId}`
 const memory = new Map() // used when localStorage is full or blocked
 const rooms = new Map()
 const newId = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` // randomUUID needs https
+// Names this page. sessionStorage tells which page was here before a refresh: what that one left is ours.
+const PAGE = newId()
+let pageBefore = null
+try {
+  pageBefore = sessionStorage.getItem('mockup:page')
+  sessionStorage.setItem('mockup:page', PAGE)
+} catch { /* then a crash while recording looks like another tab, and the student can still continue */ }
+const TAB_REPLY = 600 // how long another tab gets to say that it is still in use
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
 export const minWords = (type) => (type === 'closing' ? 3 : 8) // the backend counts anything shorter as not answered
@@ -56,9 +64,10 @@ function clean(raw) {
     const lost = !ANSWER_STATES.includes(a.state) || (a.state === 'scored' && !a.result)
     answers.push(lost ? { ...a, state: 'pending', result: null } : a)
   }
+  const { page: _page, stamp: _stamp, busy: _busy, ...rest } = raw // about the page that saved it, see saveSession
   answers.forEach((a, i) => { answers[i] = { ...a, followUp: cleanFollowUp(a.followUp, i === answers.length - 1 && a.state === 'pending') } })
   return {
-    ...raw,
+    ...rest,
     client_id: raw.client_id || newId(),
     jd: raw.jd || '',
     type: raw.type || 'mixed',
@@ -83,13 +92,35 @@ export function loadSession(userId) {
   }
 }
 
-export function saveSession(userId, session) {
+/** What is in storage now, with the marks of the page that wrote it. */
+function readStored(userId) {
   try {
-    localStorage.setItem(keyFor(userId), JSON.stringify({ ...session, savedAt: Date.now() }))
+    return JSON.parse(localStorage.getItem(keyFor(userId)))
+  } catch {
+    return null
+  }
+}
+
+/** `busy` = when this tab started to take an answer that is not saved yet, so other tabs keep out. */
+function saveSession(userId, session, busy = 0) {
+  try {
+    localStorage.setItem(keyFor(userId), JSON.stringify({ ...session, savedAt: Date.now(), page: PAGE, stamp: newId(), busy: busy || undefined }))
     memory.delete(userId)
   } catch {
     memory.set(userId, session)
   }
+}
+
+const busyElsewhere = (raw) => !!raw?.busy && raw.page !== PAGE && raw.page !== pageBefore
+
+/** Whether another tab got further than `mine`, which happens when this one was frozen in the background. */
+function wentFurther(raw, mine, busySince) {
+  const other = clean(raw)
+  if (!other) return false
+  if (raw.busy) return raw.busy > busySince || (raw.busy === busySince && raw.page > PAGE)
+  if (other.startedAt !== mine.startedAt) return !!(other.answers.length || other.draft)
+  const settled = (s) => s.answers.length * 2 - (openFollowUp(s) ? 1 : 0)
+  return settled(other) > settled(mine) || (!!other.draft && other.draft !== mine.draft)
 }
 
 export function clearSession(userId) {
@@ -127,8 +158,10 @@ function resultDetails(s, answer) {
   }
 }
 
+// elsewhere: '', 'open' = another tab has the interview, 'busy' = an answer is being given there.
+// tabCheck: '', 'asking' that tab, or 'refused' = it is still busy.
 // waiting: '', 'busy' or 'unreachable' = trying again soon. offline = paused until the connection is back.
-const EMPTY = { session: null, active: null, waiting: '', offline: false, needLogin: false, elsewhere: false, finish: 'idle', finishError: '', interview: null, offer: null }
+const EMPTY = { session: null, active: null, waiting: '', offline: false, needLogin: false, elsewhere: '', tabCheck: '', finish: 'idle', finishError: '', interview: null, offer: null }
 
 /** One per student and tab. It outlives the page component, so scoring carries on while they look at another page. */
 class Room {
@@ -137,6 +170,8 @@ class Room {
     this.state = EMPTY
     this.listeners = new Set()
     this.running = false
+    this.owner = false // this page was the last to save the interview, as far as it knows
+    this.busy = 0 // since when an answer is being given that is not saved yet
     this.asking = '' // names the answer that is being looked at
     this.noFollowUps = false // backends before 3.1 cannot ask them
   }
@@ -144,18 +179,72 @@ class Room {
   subscribe = (fn) => { this.listeners.add(fn); return () => this.listeners.delete(fn) }
   getState = () => this.state
   set(patch) { this.state = { ...this.state, ...patch }; this.listeners.forEach(fn => fn()) }
-  forget() { this.set(EMPTY) }
+  forget() { this.busy = 0; this.owner = false; this.set(EMPTY) }
 
   save(session) {
+    this.checkOwner()
     if (this.state.elsewhere) return
-    saveSession(this.userId, session)
+    this.write(session)
+  }
+
+  write(session) {
+    this.owner = true
+    saveSession(this.userId, session, this.busy)
     this.set({ session })
+  }
+
+  /** A tab that was frozen in the background can save before it hears about the other tab. */
+  checkOwner() {
+    if (!this.owner || this.state.elsewhere) return
+    const raw = readStored(this.userId)
+    if (raw && raw.page !== PAGE) this.otherTabWrote()
+  }
+
+  /** While an answer is recorded or written down, this tab keeps the interview. */
+  setBusy = (on) => {
+    if (on === !!this.busy) return
+    if (!on) this.checkOwner() // while the answer still counts as being given
+    this.busy = on ? Date.now() : 0
+    if (this.state.session) this.save(this.state.session)
+  }
+
+  /** The page is closing, so nothing is being answered here any more. */
+  leaveBusy() {
+    if (this.busy && this.state.session && readStored(this.userId)?.page === PAGE) saveSession(this.userId, this.state.session)
+  }
+
+  /** Another tab saved or removed the interview. Reads storage, because the event itself can be old. */
+  otherTabWrote() {
+    const { session, elsewhere, offer } = this.state
+    if (!session) return
+    const raw = readStored(this.userId)
+    if (raw?.page === PAGE && !elsewhere) return // already answered with our own save
+    if (raw && raw.page === pageBefore) pageBefore = null // a copied tab: the page it was copied from is still open
+    if (this.busy && !elsewhere && !wentFurther(raw, session, this.busy)) {
+      this.write(this.keepScores(session, raw))
+      return
+    }
+    const busy = busyElsewhere(raw)
+    // A new interview that could not start here is offered again later.
+    const mine = busy && !elsewhere && !offer && !session.answers.length && raw.startedAt !== session.startedAt
+    this.set({ elsewhere: busy ? 'busy' : 'open', ...(mine && { offer: { launch: session, key: session.launchKey } }), ...(!busy && this.state.tabCheck === 'refused' && { tabCheck: '' }) })
+  }
+
+  /** Scores that only the other tab has are not asked for twice. */
+  keepScores(mine, raw) {
+    const other = raw?.startedAt === mine.startedAt ? clean(raw) : null
+    if (!other) return mine
+    return { ...mine, answers: mine.answers.map((a, i) => {
+      const b = other.answers[i]
+      return a.state !== 'scored' && b?.state === 'scored' && b.text === a.text && (b.followUp?.text || '') === (a.followUp?.text || '') ? b : a
+    }) }
   }
 
   isCurrent(startedAt) { return !this.state.elsewhere && this.state.session?.startedAt === startedAt }
 
   begin = ({ questions, jd = '', type = 'mixed', difficulty = 'fresher', role_name = '', jd_profile = null, support, company_name = '', company_about = '' }, launchKey) => {
     this.state = EMPTY
+    this.owner = false
     this.save({
       version: VERSION, startedAt: Date.now(), launchKey,
       client_id: newId(), // lets the server recognise a repeated save
@@ -171,7 +260,7 @@ class Room {
 
   /** Tell other tabs this one is in use, then score anything still waiting. */
   resume = () => {
-    if (!this.state.session) return
+    if (!this.state.session || this.state.elsewhere) return
     const finish = ['failed', 'nothing'].includes(this.state.finish) ? 'idle' : this.state.finish
     this.set({ needLogin: false, offline: false, finish })
     this.save(this.state.session)
@@ -192,8 +281,21 @@ class Room {
     if (finish === 'failed' && this.saveUnreachable && this.listeners.size) this.finish(true)
   }
 
-  takeOver = () => {
-    this.state = { ...EMPTY, session: loadSession(this.userId) }
+  takeOver = async () => {
+    if (this.state.tabCheck === 'asking') return
+    const raw = readStored(this.userId)
+    if (busyElsewhere(raw)) {
+      // That tab answers at once if it is still there. If it was closed or crashed, nobody does.
+      this.set({ tabCheck: 'asking' })
+      try { localStorage.setItem(keyFor(this.userId), JSON.stringify({ ...raw, page: PAGE, stamp: newId(), busy: undefined })) } catch { /* then the other tab can't know */ }
+      await sleep(TAB_REPLY)
+      if (this.state.tabCheck !== 'asking') return // signed out or left meanwhile
+      if (busyElsewhere(readStored(this.userId))) { this.set({ elsewhere: 'busy', tabCheck: 'refused' }); return }
+    }
+    const { offer } = this.state
+    this.owner = false
+    this.state = { ...EMPTY, session: loadSession(this.userId), offer }
+    if (offer && !this.state.session) { this.begin(offer.launch, offer.key); return }
     this.set({})
     this.resume()
   }
@@ -429,24 +531,27 @@ export function openRoom(userId, launch, key) {
     rooms.set(userId, room)
   } else if (room.state.elsewhere || !room.state.session) {
     const session = loadSession(userId)
-    room.state = session ? { ...EMPTY, session } : { ...room.state, elsewhere: false, session }
+    room.owner = false
+    room.state = session ? { ...EMPTY, session } : { ...room.state, elsewhere: '', session }
   }
+  const taken = !room.busy && busyElsewhere(readStored(userId))
+  if (taken) room.state = { ...room.state, elsewhere: 'busy' }
   if (!launch) room.state = { ...room.state, offer: null }
   const current = room.state.session
   if (launch?.questions?.length && current?.launchKey !== key) {
     // Never throw away answers without asking.
-    if (current && (current.answers.length || current.draft)) room.state = { ...room.state, offer: { launch, key } }
+    if (current && (taken || current.answers.length || current.draft)) room.state = { ...room.state, offer: { launch, key } }
     else room.begin(launch, key)
   }
   return room
 }
 
-// Two tabs writing the same interview would overwrite each other, so the older one steps back.
+// Two tabs writing the same interview would overwrite each other, so the older one steps back,
+// unless an answer is being given there: then it takes the interview back.
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => rooms.forEach(room => room.reconnect()))
   window.addEventListener('storage', (e) => {
-    for (const [userId, room] of rooms) {
-      if (e.key === keyFor(userId) && room.state.session) room.set({ elsewhere: true })
-    }
+    for (const [userId, room] of rooms) if (e.key === keyFor(userId)) room.otherTabWrote()
   })
+  window.addEventListener('pagehide', () => rooms.forEach(room => room.leaveBusy()))
 }

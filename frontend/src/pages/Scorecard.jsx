@@ -135,6 +135,9 @@ function Card({ interview, unsaved, user }) {
         {!unsaved && questions?.length > 0 && <button className="btn btn-primary" onClick={retrySame}>Retry same questions</button>}
         {!unsaved && <Link className="btn btn-outline" to="/setup" state={own(user, { prefill: prefillFrom(interview) })}>New questions</Link>}
         <button className="btn btn-quiet" onClick={() => window.print()}>Print or save as PDF</button>
+        {!unsaved && questions?.some?.(q => q?.type === 'company') && (
+          <p className="hint">A retry can’t check your facts about the company, because we don’t keep the About page text.</p>
+        )}
       </div>
 
       <Coaching user={user} interview={interview} results={results} saved={session.summary} />

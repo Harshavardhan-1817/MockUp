@@ -26,6 +26,7 @@
 .sc-grid span { font-size: .88rem; color: var(--ink-2); }
 .sc-grid b { font-family: var(--hand); font-weight: 400; font-size: 1.35rem; line-height: 1.2; color: var(--red); }
 .sc-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.sc-actions .hint { flex-basis: 100%; }
 
 .sc-coach { display: grid; gap: 14px; }
 .sc-coach h2:focus { outline: none; }

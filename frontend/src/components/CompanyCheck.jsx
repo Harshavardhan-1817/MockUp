@@ -31,7 +31,7 @@ export function CompanyCheck({ company, items }) {
           <p className="hint">Compared only with the About page text you pasted.{unknown && ' Not on the page doesn’t mean wrong. Make sure you know where you read it.'}</p>
         </>
       ) : (
-        <p className="hint">Nothing was compared. This happens when no About page text was pasted, or when nothing you said could be compared with it.</p>
+        <p className="hint">Nothing was compared. This happens when the interview had no About page text, which “Retry same questions” leaves out too, or when nothing you said could be compared with it.</p>
       )}
     </div>
   )

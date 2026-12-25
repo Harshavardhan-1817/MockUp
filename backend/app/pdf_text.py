@@ -11,7 +11,7 @@ import sys
 
 MAX_PAGES = 6
 MAX_CHARS = 100_000  # far more than is kept later
-MAX_MEMORY = 300 * 1024 * 1024
+MAX_MEMORY = 240 * 1024 * 1024
 
 
 def limit_memory() -> None:

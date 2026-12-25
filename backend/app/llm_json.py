@@ -2,7 +2,8 @@
 
 Tries Groq's JSON mode first (response_format=json_object, supported on all
 Groq models), then falls back to a plain call and extracts the JSON object.
-Raw output is logged when parsing fails so problems show up in Render logs.
+Failures are logged by type, status and length only: a reply, and also the text of
+a Groq error, can hold the student's resume or answer.
 Every failure leaves this module as an AIError, which the API turns into a
 429 or 503 with a sentence that is safe to show a student.
 """
@@ -81,9 +82,8 @@ def invoke_json(llm, prompt: str, attempts: int = 3, label: str = "LLM", check=N
             return data
         except Exception as e:
             last = e
-            log.warning("%s attempt %d failed: %s: %s", label, i + 1, type(e).__name__, e)
-            if raw:
-                log.warning("%s raw output (first 500 chars): %r", label, raw[:500])
+            log.warning("%s attempt %d failed: %s, status %s, prompt %d and reply %d characters", label, i + 1,
+                        type(e).__name__, getattr(e, "status_code", None), len(prompt), len(raw or ""))
             # Groq reports a reply that was not valid JSON as a 400.
             if isinstance(e, (groq.APIError, httpx.HTTPError)) and getattr(e, "status_code", None) != 400:
                 break

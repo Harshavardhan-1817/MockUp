@@ -1,5 +1,6 @@
 import logging
 import re
+import traceback
 from typing import Annotated, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -15,7 +16,7 @@ from app.evaluate import evaluate_answer, summarize_session
 from app.followup import follow_up
 from app.llm_json import AIError
 from app.questions import generate_interview
-from app.resume import MAX_PDF_BYTES, RESUME_MAX, ReaderBusy, UnreadableResume, read_resume
+from app.resume import MAX_PDF_BYTES, RESUME_MAX, ReaderBusy, UnreadableResume, read_resume, reading_turn
 from app.transcribe import MAX_AUDIO_BYTES, UnreadableAudio, audio_extension, transcribe
 
 log = logging.getLogger("mockup.api")
@@ -165,8 +166,10 @@ async def guard(request: Request, call_next):
         return error(413, too_large)
     try:
         return await call_next(request)
-    except Exception:
-        log.exception("Unexpected error in %s %s", request.method, request.url.path)
+    except Exception as e:
+        # Without the error's own text, which can hold what the student wrote.
+        log.error("Unexpected error in %s %s: %s\n%s", request.method, request.url.path, type(e).__name__,
+                  "".join(traceback.format_tb(e.__traceback__)))
         return error(500, "Something went wrong on our side. Please try again.")
 
 
@@ -185,7 +188,8 @@ PDF_TOO_LARGE = "This file is too large (5 MB at most). Please copy the text of 
 
 
 def database_error(e: Exception, action: str) -> HTTPException:
-    log.error("Database error, could not %s: %s: %r", action, type(e).__name__, e)
+    # Not the error's own text: a refused row is quoted in it, answers included.
+    log.error("Database error, could not %s: %s, code %s", action, type(e).__name__, getattr(e, "code", None))
     if getattr(e, "code", None) in ("PGRST301", "PGRST303"):  # token expired since we checked it
         return HTTPException(401, "Your login expired. Please log in again.")
     return HTTPException(503, f"We couldn't {action} right now. Please try again in a moment.", {"Retry-After": "10"})
@@ -217,11 +221,11 @@ def questions(req: QuestionRequest, user: SignedIn):
 
 @app.post("/resume/read")
 def resume_text(user: SignedIn, file: UploadFile = File(...)):
-    data = file.file.read(MAX_PDF_BYTES + 1)
-    if len(data) > MAX_PDF_BYTES:
+    if file.size > MAX_PDF_BYTES:
         raise HTTPException(413, PDF_TOO_LARGE)
     try:
-        return read_resume(data)
+        with reading_turn():
+            return read_resume(file.file.read())
     except UnreadableResume as e:
         raise HTTPException(422, str(e))
     except ReaderBusy:
@@ -286,7 +290,7 @@ def saved_interview_id(db, user_id: str, wanted: str) -> Optional[str]:
         # 42..., 22... and PGRST1...: this column cannot be searched. Saving twice is better than not at all.
         if not str(e.code).startswith(("42", "22", "PGRST1")):
             raise
-        log.warning("Could not look for an earlier save: %r", e)
+        log.warning("Could not look for an earlier save: code %s", e.code)
         return None
     return str(found[0]["id"]) if found else None
 

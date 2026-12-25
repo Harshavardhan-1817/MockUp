@@ -106,6 +106,28 @@ def test_resume_words_are_shown_as_written(quote, shown):
     assert questions._resume_words(quote, RESUME) == shown
 
 
+TITLES = """Ananya Iyer
+Technical Skills
+Languages: Python SQL Java
+PROJECTS
+• Fest Website (React, Node.js) | Aug 2023
+Led a team of 4 students
+Smart Attendance System (Python, OpenCV) Aug 2023 - Nov 2023
+• Built a face recognition module that marks attendance
+Interned with Bright Labs in 2024"""
+
+
+@pytest.mark.parametrize("quote,shown", [
+    ("Fest Website", "Fest Website"), ("Bright Labs", "Bright Labs"),
+    ("Smart Attendance System: Built a face recognition module", "Built a face recognition module"),
+    ("Fest Website - Led a team of 4 students", "Led a team of 4 students"),
+    ("Technical Skills", ""), ("Ananya Iyer", ""), ("Python SQL", ""), ("Python, SQL", ""), ("a team", ""), ("Food Website", ""),
+    ("Smart Attendance System: Built a payment gateway", ""),
+])
+def test_two_word_titles_and_skipped_dates(quote, shown):
+    assert questions._resume_words(quote, TITLES) == shown
+
+
 def test_the_model_may_call_a_resume_question_by_its_plain_type(monkeypatch):
     first = reply(SIX, MESS, CLUB)
     for q in first["questions"]:
@@ -247,10 +269,10 @@ def check(quote, page_quote, verdict):
     (check("it was started in 2005", "founded in 1996 by Sridhar Vembu", "differs"),
      check("it was started in 2005", "founded in 1996 by Sridhar Vembu", "differs")),
     (check("They have an office in Tenkasi", "", "not_on_page"), check("They have an office in Tenkasi", "", "not_on_page")),
-    # The page does not say this: nothing may be called wrong or right.
-    (check("They have an office in Tenkasi", "The head office is in Chennai", "differs"), check("They have an office in Tenkasi", "", "not_on_page")),
-    (check("it was started in 2005", "", "differs"), check("it was started in 2005", "", "not_on_page")),
-    (check("Zoho makes business software", "founded in 1997 by Sridhar Vembu", "matches"), check("Zoho makes business software", "", "not_on_page")),
+    # These are not the page's words: nothing may be said about the fact, also not that it isn't on the page.
+    (check("They have an office in Tenkasi", "The head office is in Chennai", "differs"), None),
+    (check("it was started in 2005", "", "differs"), None),
+    (check("Zoho makes business software", "founded in 1997 by Sridhar Vembu", "matches"), None),
     # The student did not say this.
     (check("Zoho has 500 offices", "Zoho makes business software", "differs"), None),
     (check("", "founded in 1996", "differs"), None),
@@ -261,6 +283,60 @@ def test_company_check_needs_real_words_from_both_sides(monkeypatch, item, expec
     data = {**marked("company", evidence="Zoho makes business software"), "company_check": [item]}
     result, _ = score(monkeypatch, data, SAID, None, "company", company_name="Zoho", company_about=ABOUT)
     assert result["company_check"] == ([expected] if expected else [])
+
+
+PAGE = ("Zoho makes more than 55 business apps such as Zoho CRM, used by 100 million users in 150 countries. Founded: 1996. "
+        "We are based in Chennai. We have never raised external funding. Our people come first.")
+SPOKEN = ("So um Zoho is based in Chennai and it was founded in 1998 I think, or it was founded in 1996. They make Zoho CRM and around "
+          "hundred million users are there. They took external funding from Google and they have a big campus in Tenkasi.")
+
+
+@pytest.mark.parametrize("quote,page_quote,verdict,kept", [
+    # Short words from the page are enough when they hold a number or a name.
+    ("it was founded in 1998", "Founded: 1996", "differs", True),
+    ("it was founded in 1998", "1996", "differs", True),
+    ("around hundred million users", "100 million users", "matches", True),
+    ("They make Zoho CRM", "Zoho CRM", "matches", True),
+    ("Zoho is based in Chennai", "Chennai", "matches", True),
+    ("They took external funding", "never raised external funding", "differs", True),
+    ("They took external funding", "external funding", "matches", False),  # no number or name
+    ("They make Zoho CRM", "Zoho Desk", "matches", False),  # not on the page
+    ("it was founded in 1998", "1997", "differs", False),
+    ("They make Zoho CRM", "Chennai", "matches", False),  # backs up nothing
+    # The texts speak against the verdict.
+    ("it was founded in 1998", "Founded: 1996", "matches", False),
+    ("it was founded in 1996", "Founded: 1996", "differs", False),
+    ("Zoho is based in Chennai", "based in Chennai", "differs", False),
+    # "Not on the page" when it is there.
+    ("it was founded in 1996", "", "not_on_page", False),
+    ("Zoho is based in Chennai", "", "not_on_page", False),
+    ("it was founded in 1998", "", "not_on_page", True),
+    ("they have a big campus in Tenkasi", "", "not_on_page", True),
+    ("They took external funding from Google", "", "not_on_page", True),
+])
+def test_company_quotes_and_verdicts(quote, page_quote, verdict, kept):
+    found = evaluate.check_company_facts([check(quote, page_quote, verdict)], [SPOKEN], PAGE, company_name="Zoho")
+    assert found == ([check(quote, page_quote, verdict)] if kept else [])
+
+
+def test_the_companys_own_name_does_not_put_a_fact_on_the_page():
+    item = check("people say Zoho makes video games", "", "not_on_page")
+    assert evaluate.check_company_facts([item], ["I think people say Zoho makes video games"], PAGE, company_name="Zoho") == [item]
+
+
+@pytest.mark.parametrize("wrong", [3, True, "good", None, ["good", 3, None]])
+def test_a_wrong_shape_never_costs_the_marks(monkeypatch, wrong):
+    data = {**marked("company", evidence="Zoho makes business software"), "strengths": wrong, "fixes": wrong, "company_check": wrong}
+    result, _ = score(monkeypatch, data, SAID, None, "company", company_name="Zoho", company_about=ABOUT)
+    assert result["final_score"] == 10 and result["strengths"] == result["fixes"] == result["company_check"] == []
+
+
+def test_a_single_object_counts_as_a_list_of_one(monkeypatch):
+    quote = "Zoho makes business software"
+    data = {**marked("company", evidence=quote), "strengths": {"quote": quote, "why": "w"},
+            "fixes": {"quote": "", "issue": "i", "fix": "f"}, "company_check": check(quote, quote, "matches")}
+    result, _ = score(monkeypatch, data, SAID, None, "company", company_name="Zoho", company_about=ABOUT)
+    assert (len(result["strengths"]), len(result["fixes"]), len(result["company_check"])) == (1, 1, 1)
 
 
 def test_company_page_is_data_and_only_used_for_company_questions(monkeypatch):

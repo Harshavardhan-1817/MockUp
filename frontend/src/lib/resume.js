@@ -40,3 +40,14 @@ export function clearAllResumes() {
     Object.keys(localStorage).filter(key => key.startsWith(PREFIX)).forEach(key => localStorage.removeItem(key))
   } catch { /* storage blocked: nothing was stored */ }
 }
+
+/** Calls `onChange` with the new text when another tab changes or removes the resume. Returns a function that stops it. */
+export function watchResume(userId, onChange) {
+  const heard = (e) => {
+    if (e.key !== null && e.key !== PREFIX + userId) return
+    memory.delete(userId)
+    onChange(loadResume(userId))
+  }
+  window.addEventListener('storage', heard)
+  return () => window.removeEventListener('storage', heard)
+}

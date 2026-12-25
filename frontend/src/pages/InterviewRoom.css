@@ -108,6 +108,12 @@
 .rm-dock-time { display: none; } /* phones only: the sheet with the clock can be below the buttons */
 .rm-wait { display: flex; align-items: center; gap: 12px; min-height: 54px; color: var(--room-dim); }
 
+.rm-free { flex-basis: 100%; }
+.rm-more { display: none; } /* phones only */
+.rm-opening { width: fit-content; margin-top: 8px; padding: 6px 12px; font-size: .92rem; }
+.rm-hints li:focus { outline: none; }
+.rm-hints li:focus-visible { outline: 3px solid #aab6ff; }
+
 /* camera */
 .rm-cam { grid-column: 2; grid-row: 1 / span 3; display: grid; gap: 8px; justify-items: start; font-size: .88rem; color: var(--room-dim); }
 .rm-cam video { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; transform: scaleX(-1); border-radius: var(--r); background: var(--room-2); display: block; }
@@ -172,6 +178,51 @@
   .rm-tools .rm-icon { display: none; }
   .rm-dock .rm-secondary .rm-icon { display: none; }
   .rm-dock .rm-quiet { border-color: var(--room-line); }
+  .rm-free { text-align: center; margin-bottom: -2px; }
+
+  /* While answering, the sheet gets the room: the question is smaller and everything
+     around it is folded behind "Show more". */
+  .rm-ask.is-compact { position: relative; }
+  .rm-ask.is-compact h1 { margin: 6px 0 0; font-size: 1.12rem; line-height: 1.28; }
+  .rm-ask.is-compact:not(.is-open) h1 { max-height: 32vh; overflow-y: auto; }
+  .rm-ask.is-compact:not(.is-open, .is-writing):has(.rm-hints li) h1 { max-height: 21vh; }
+  .rm-ask.is-compact:not(.is-open) .rm-tools { display: none; }
+  .rm-ask.is-compact .rm-tools { margin-top: 12px; }
+  .rm-ask.is-compact:not(.is-open) .rm-said { width: auto; margin: 4px 0 0; padding: 0; background: none; color: var(--room-dim); font-size: .95rem; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rm-ask.is-compact:not(.is-open) .rm-said::before { display: none; }
+  .rm-ask.is-compact:not(.is-open) .rm-said span { display: inline; font-size: inherit; font-weight: inherit; color: inherit; }
+  .rm-ask.is-compact:not(.is-open) .rm-said q { padding: 0; background: none; }
+  .rm-ask.is-compact:not(.is-open) .rm-hints { max-height: 20vh; overflow-y: auto; }
+  .rm-ask.is-writing:not(.is-open) .rm-hints { display: none; }
+  .rm-more { display: block; min-height: 44px; margin: -11px 0; padding: 0 4px; border: 0; background: none; color: var(--rm-link); font-size: .92rem; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+  .rm-ask.is-writing .rm-more { position: absolute; top: 0; right: 0; }
+  .rm-answer.is-compact { flex: 1; margin-top: 12px; }
+  .rm-answer.is-compact .rm-sheet-top { flex-basis: 40px; }
+  .rm-answer.is-compact .rm-paper { flex: 1 1 72px; max-height: 224px; }
+  .rm-answer.is-compact .rm-sheet { flex: 1 0 auto; }
+  .rm-answer.is-compact .rm-notes { padding: 8px 0; }
+
+  .rm-main:has(.is-writing) { padding-top: 10px; }
+  .rm-main:has(.is-writing) .rm-ask.is-writing .rm-meta { flex-direction: row; min-height: 0; padding-right: 92px; }
+  .rm-answer.is-writing ~ .rm-cam { display: none; }
+  .rm-answer.is-writing .rm-sheet textarea { flex: 1 0 120px; }
+  /* one row of buttons, and the phone's keyboard below it */
+  .rm-dock.is-writing { flex-wrap: nowrap; padding-top: 8px; padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .rm-dock.is-writing .btn { min-height: 48px; font-size: .95rem; padding: 6px 10px; white-space: nowrap; }
+  .rm-dock.is-writing .rm-primary { flex: 1 1 auto; width: auto; }
+  .rm-dock.is-writing .rm-secondary, .rm-dock.is-writing .rm-quiet { flex: 0 0 auto; }
+  .rm-dock.is-writing .rm-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .rm-dock.is-writing .rm-voice { text-transform: capitalize; }
+}
+
+/* a keyboard is open */
+@media (max-width: 760px) and (max-height: 480px) {
+  .rm:has(.is-writing) :is(.rm-top, .rm-progress) { display: none; }
+  .rm-ask.is-writing:not(.is-open) h1 { font-size: 1rem; max-height: 3.9em; }
+  .rm-ask.is-writing .rm-opening { display: none; }
+  .rm-answer.is-writing { margin-top: 8px; }
+  .rm-answer.is-writing .rm-sheet-top { flex-basis: 34px; }
+  .rm-answer.is-writing .rm-sheet textarea { flex-basis: 76px; }
 }
 
 @media (prefers-reduced-motion: reduce) { .rm-pen { display: none; } }

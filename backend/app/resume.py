@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import unicodedata
+from contextlib import contextmanager
 
 from app.words import words
 
@@ -21,6 +22,7 @@ WAIT_SECONDS = 25
 
 READER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pdf_text.py")
 one_at_a_time = threading.Lock()  # the free server has 512 MB of memory
+places = threading.BoundedSemaphore(4)  # one file being read and three waiting: each holds one of the server's threads
 
 PASTE = "Please copy the text of your resume and paste it instead."
 
@@ -51,36 +53,42 @@ MAIL_ENDINGS = r"(?:com|in|org|net|edu|co|ac|io|me)"
 EMAILS = re.compile(
     r"(?:mailto:\s?)?(?<![\w.+-])[\w.+-]{1,64}(?:"  # the limits keep a hostile text from taking seconds
     r"(?:\n?@\n?|\s?[\[(]\s?at\s?[\])]\s?)[\w-]+(?:(?:\.[\w-]+)+|\s?[\[(]\s?dot\s?[\])]\s?\w+|\.\n" + MAIL_ENDINGS + r"\b)"
-    r"|[ ]?@[ ]?[\w-]+[ ]?\.[ ]?" + MAIL_ENDINGS + r"\b(?:\." + MAIL_ENDINGS + r"\b)?)", re.IGNORECASE)
+    r"|[ ]?@[ ]?[\w-]+[ ]?\.[ ]?" + MAIL_ENDINGS + r"\b(?:\." + MAIL_ENDINGS + r"\b)?"
+    r"|\sat\s(?:gmail|yahoo|outlook|hotmail|rediffmail|icloud)\s?(?:dot|\.)\s?" + MAIL_ENDINGS + r"\b)", re.IGNORECASE)
 BARE_LINKS = [
     re.compile(rf"(?<![\w.@-])(?:[\w-]+\.)*{SITES}(?![\w-]){PATH}?", re.IGNORECASE),
     re.compile(rf"(?<![\w.@-])(?:[\w-]+\.)+{HOSTS}(?![\w-]){PATH}?", re.IGNORECASE),
     re.compile(rf"(?<![\w.@/-]){NOT_LINKS}[\w-]{{2,}}(?:\.[\w-]+)*\.{ENDINGS}{PATH}", re.IGNORECASE),
     # Without a path only when written like an address: "Booking.com" is a company name.
     re.compile(rf"(?<![\w.@/-]){NOT_LINKS}[a-z0-9-]{{2,}}(?:\.[a-z0-9-]+)*\.{ENDINGS}(?![\w/-]|\.\w)"),
+    re.compile(rf"(?<![\w.@-])(?:x\.com|notion\.so){PATH}", re.IGNORECASE),
     re.compile(r"(?<![\w/-])/?in/[\w%-]{5,}"),  # LinkedIn's short form: /in/ravi-kumar
     # "GitHub: ravi-k99" is an account name, "GitHub: version control" is not.
-    re.compile(r"(?<=\b(?:linkedin|leetcode)[:-] )[\w.]+[-_][\w-]+", re.IGNORECASE),
+    re.compile(r"(?<=\b(?:linkedin|leetcode)[:-] )(?:[\w.]+[-_][\w-]+|(?=[a-z]+\d)\w{5,}(?![\w/]))", re.IGNORECASE),
     re.compile(r"(?<=\bgithub[:-] )(?=[\w.-]*[-_\d])[\w.-]{4,}(?![\w/])", re.IGNORECASE),
 ]
 
 GAP = r"[ .()/-]{0,3}"
 START, END = r"(?<!\d)(?<!\d[.,])", r"(?!\d)(?![.,]\d)"
+YEAR = r"(?:19[5-9]|20[0-3])\d"
+YEARS = rf"{YEAR}[ -]{{1,3}}{YEAR}(?!\d)"  # 2022 - 2023
+# 98765-43210, 9876543210, 987-654-3210, 9876 543 210. Not in pairs: "91 87 95 82 88 90" are marks.
+MOBILE = r"(?:[6-9]\d{9}|[6-9]\d{4}[ .-]{1,3}\d{5}|[6-9]\d{2}([ .-])\d{3}\1(?!(?:19|20)\d\d)\d{4}|[6-9]\d{3}([ .-])\d{3}\2\d{3})"
 PHONES = [
     # +91 98765 43210, 0091-9876543210, 91 98765 43210, (+91)9876543210, also split over two lines
     re.compile(rf"{START}\(?(?:\+\s?|0{{1,2}})91(?:{GAP}\n?{GAP}\d){{10}}{END}"),
-    re.compile(rf"{START}\(?91{GAP}[6-9](?:{GAP}\d){{9}}{END}"),
-    # other countries
-    re.compile(rf"{START}\(?\+\s?\d{{1,3}}(?:{GAP}\d){{7,11}}{END}"),
-    # 98765-43210, 9876543210, 987-654-3210, 9876 543 210, with or without a 0 before it
-    re.compile(rf"{START}(?:0[ -]?)?(?:[6-9]\d{{9}}|[6-9]\d{{4}}[ .-]{{1,3}}\d{{5}}|[6-9]\d{{2}}([ .-])\d{{3}}\1(?!(?:19|20)\d\d)\d{{4}}|[6-9]\d{{3}}([ .-])\d{{3}}\2\d{{3}}){END}"),
+    re.compile(rf"{START}\(?91{GAP}{MOBILE}{END}"),
+    # other countries, but not "C++ 2022 - 2023" or "10 + 2 (2019-2021)"
+    re.compile(rf"{START}(?<![\w+])(?<!\d )\(?\+\s?(?!{YEARS})\d{{1,3}}(?!{GAP}{YEARS})(?:{GAP}\d){{7,11}}{END}"),
+    # with or without a 0 before it
+    re.compile(rf"{START}(?:0[ -]?)?{MOBILE}{END}"),
     # landlines: 044-23456789, (080) 2345 6789
-    re.compile(rf"{START}(?:\(0\d{{2,4}}\)|0\d{{2,4}})[ -]{{0,3}}\d{{3,4}}[ -]?\d{{3,4}}{END}"),
+    re.compile(rf"{START}(?:\(0\d{{2,4}}\)|0\d{{2,4}})[ -]{{0,3}}(?!{YEARS})\d{{3,4}}[ -]?\d{{3,4}}{END}"),
 ]
 LABEL = r"(?:e-?mail(?: ?id| address)?|phone|mobile|mob|contact|tel|telephone|cell|whats ?app|ph|linkedin|github|portfolio|website|leetcode|links?)(?:\.| ?no\.?| ?number| ?profile)?"
 # Any grouping counts when the line says that it is a phone number: "Mobile: 98 76 54 32 10".
 LABELLED_PHONE = re.compile(
-    rf"(\b(?:phone|mobile|mob|contact|tel|telephone|cell|whats ?app|ph)(?:\.| ?no\.?| ?number)?[ ]?[:-]?[ ]?)[+(]?\d(?:[ .()-]{{0,2}}\d){{7,13}}{END}", re.IGNORECASE)
+    rf"(\b(?:phone|mobile|mob|contact|tel|telephone|cell|whats ?app|ph)(?:\.| ?no\.?| ?number)?[ ]?[:-]?[ ]?)(?!{YEARS})[+(]?\d(?:[ .()-]{{0,2}}\d){{7,13}}{END}", re.IGNORECASE)
 
 
 def _phone_or_figures(match) -> str:
@@ -153,11 +161,25 @@ def clean_text(text: str) -> str:
 # ---------------------------------------------------------------------------
 # Reading the file
 # ---------------------------------------------------------------------------
+@contextmanager
+def reading_turn():
+    """Wait for a turn to read a file, or ReaderBusy. Load the file only inside it, so waiting ones cost no memory."""
+    if not places.acquire(blocking=False):
+        raise ReaderBusy()
+    try:
+        if not one_at_a_time.acquire(timeout=WAIT_SECONDS):
+            raise ReaderBusy()
+        try:
+            yield
+        finally:
+            one_at_a_time.release()
+    finally:
+        places.release()
+
+
 def _read_pdf(data: bytes) -> dict:
     """What pdf_text.py says about this file. It gets none of our settings or keys."""
     env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "LD_LIBRARY_PATH") if k in os.environ}
-    if not one_at_a_time.acquire(timeout=WAIT_SECONDS):
-        raise ReaderBusy()
     try:
         done = subprocess.run([sys.executable, "-I", READER], input=data, capture_output=True,
                               timeout=READ_SECONDS, env=env)
@@ -166,12 +188,10 @@ def _read_pdf(data: bytes) -> dict:
         return {"problem": "slow"}
     except ValueError:  # it ran out of memory or crashed
         return {"problem": "unreadable", "error": f"exit code {done.returncode}"}
-    finally:
-        one_at_a_time.release()
 
 
 def read_resume(data: bytes) -> dict:
-    """{"text", "shortened"}, or UnreadableResume with what to tell the student."""
+    """{"text", "shortened"}, or UnreadableResume with what to tell the student. Call it inside reading_turn()."""
     if not data:
         raise UnreadableResume(f"This file is empty. {PASTE}")
     if b"%PDF-" not in data[:1024]:

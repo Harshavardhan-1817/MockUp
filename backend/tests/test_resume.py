@@ -1,9 +1,11 @@
 """Reading a PDF resume and taking the contact details out."""
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+import main
 import pdfs
 from app import resume
 
@@ -37,6 +39,8 @@ def upload(client, data, name="resume.pdf"):
     "ravi.kumar\n@gmail.com", "ravi@gmail.\ncom", "+91 98765\n43210", "https://www.linkedin.com/in/ravi-\nkumar-123/",
     "LINKEDIN.COM/IN/RAVI", "/in/ravi-kumar", "LinkedIn: ravi-kumar-99", "GitHub: ravi99", "github.com/ravi",
     "leetcode.com/u/ravi_1", "ravikumar.dev", "www.ravi.dev", "ravi.github.io/portfolio", "bit.ly/3xYz", "wa.me/919876543210",
+    "(91) 98765 43210", "91 987 654 3210", "+44 7911 123456", "+20 10 1234 5678", "Contact 98765 43210", "Contact: 2345 6789",
+    "LinkedIn: ravikumar99", "ravi at gmail dot com", "x.com/ravik", "notion.so/ravi-kumar",
 ])
 def test_contact_details_go(contact):
     assert without_contacts(contact) == ""
@@ -50,7 +54,10 @@ def test_contact_details_go(contact):
     "60000-75000 requests", "1000000 images", "JEE rank 12345", "v2.0.1", "Contact 200 students in 2022",
     "Phone app with 2021 2022 data", "Node.js, Vue.js, Next.js", "ASP.NET/C#", "Socket.io/Redis", "B.Tech/B.E. 2025", "M.Tech in CSE",
     "Booking.com clone", "GitHub, Git, Docker", "GitHub: version control", "Intern @ Infosys. Built tools", "CI/CD", "TCP/IP",
-    "Worked at Zoho.\nIn 2022 I led a team", "कॉलेज परियोजना 2021-2025",
+    "Library System in C++ 2022 - 2023", "Notepad++ 2020 2021", "Percentage 91.87 88.65 90.12", "Marks 91 87 95 82 88 90",
+    "Sem marks 91 78 85 90 88 79 84", "10 + 2 (2019-2021) 91.4%", "Grade A+ 2019 - 2021", "Contact 2021-2022 lead",
+    "Contact: 2022-2023 2021-2022", "Course 0423 2022-2023", "LinkedIn: 1000+ connections", "Looked at hostel and dot com data",
+    "Built an x.com clone", "Notion, Slack", "Worked at Zoho.\nIn 2022 I led a team", "कॉलेज परियोजना 2021-2025",
 ])
 def test_facts_stay(fact):
     assert without_contacts(fact) == fact
@@ -146,6 +153,25 @@ def test_when_other_files_are_being_read(client, monkeypatch):
     with resume.one_at_a_time:
         res = upload(client, pdfs.pdf(RESUME))
     assert res.status_code == 503 and "paste" in res.json()["detail"] and res.headers["retry-after"]
+
+
+def test_only_a_few_files_wait(client, monkeypatch):
+    """One is read and three wait; the next one is told at once, and its file is not loaded."""
+    monkeypatch.setattr(resume, "WAIT_SECONDS", 1)
+    loaded = []
+    monkeypatch.setattr(main, "read_resume", lambda data: loaded.append(data) or {"text": "x", "shortened": False})
+    with ThreadPoolExecutor(8) as pool:
+        with resume.one_at_a_time:
+            start = time.monotonic()
+            waiting = [pool.submit(upload, client, pdfs.pdf(RESUME)) for _ in range(4)]
+            while resume.places._value and time.monotonic() - start < 5:
+                time.sleep(0.01)
+            start = time.monotonic()
+            res = upload(client, pdfs.pdf(RESUME))
+            assert res.status_code == 503 and res.headers["retry-after"] and time.monotonic() - start < 0.5
+            assert [w.result().status_code for w in waiting] == [503] * 4 and loaded == []
+    assert upload(client, pdfs.pdf(RESUME)).status_code == 200 and len(loaded) == 1  # every place is free again
+    assert resume.places._value == 4
 
 
 def test_size_login_and_missing_file(client, anonymous):

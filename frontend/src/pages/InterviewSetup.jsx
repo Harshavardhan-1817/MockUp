@@ -4,7 +4,7 @@ import { api } from '../lib/api'
 import { LEVEL_NAMES, TYPE_LABELS } from '../lib/levels'
 import { clearSession, getPref, loadSession, setPref } from '../lib/session'
 import { MAX_CHARS, countWords, limitNote } from '../lib/limits'
-import { loadResume } from '../lib/resume'
+import { loadResume, watchResume } from '../lib/resume'
 import { own, owned } from '../lib/owned'
 import { canRecord, micError, openMic } from '../lib/recorder'
 import { ResumeField } from '../components/ResumeField'
@@ -27,7 +27,7 @@ const SUPPORT = [
 ]
 // Minutes per question, from a short answer to one that uses the full time.
 const MINUTES = { behavioral: [1.5, 2.5], technical: [1.5, 3.5], mixed: [1.5, 3] }
-const MAX_FOLLOW_UPS = 3
+const MAX_FOLLOW_UPS = 3 // possible from 3 questions up: a closing question, which never gets one, only comes with 6 or more
 const FOLLOW_UP_MINUTES = 1.5
 const SHORT_JD = 30
 const MAX_COMPANY = 80
@@ -83,6 +83,7 @@ export default function InterviewSetup({ user }) {
   const [missingJd, setMissingJd] = useState(false)
   const [resume, setResume] = useState(() => loadResume(user.id))
   const [reading, setReading] = useState(false)
+  const [failedPdf, setFailedPdf] = useState('') // '', 'new' = Start must mention it, 'told'
   const [company, setCompany] = useState((prefill?.company_name || '').slice(0, MAX_COMPANY))
   const [about, setAbout] = useState('')
   const [missingName, setMissingName] = useState(false)
@@ -109,14 +110,21 @@ export default function InterviewSetup({ user }) {
     return () => { over = true; mountedRef.current = false; clearTimeout(slow) }
   }, [])
 
+  useEffect(() => watchResume(user.id, setResume), [user.id])
   useEffect(() => { if (error || offer) { messageRef.current?.focus({ preventScroll: true }); messageRef.current?.scrollIntoView({ block: 'nearest' }) } }, [error, offer])
   useEffect(() => { if (missingName) companyRef.current?.focus() }, [missingName]) // after its section has opened
 
   const words = countWords(jd)
   const jdLimit = limitNote(jd.length)
   const least = Math.round(MINUTES[type][0] * count)
-  const most = Math.round(MINUTES[type][1] * count + Math.min(MAX_FOLLOW_UPS, count - 1) * FOLLOW_UP_MINUTES)
+  const most = Math.round(MINUTES[type][1] * count + MAX_FOLLOW_UPS * FOLLOW_UP_MINUTES)
   const open = (name) => (e) => { const isOpen = e.currentTarget.open; setOpened(o => ({ ...o, [name]: isOpen })) }
+
+  const resumeFailed = (failed) => {
+    if (failed) setOpened(o => ({ ...o, resume: true })) // the reason is shown in there
+    else if (failedPdf === 'told') setError('')
+    setFailedPdf(failed ? 'new' : '')
+  }
 
   // `sent` is what the questions were written from, even if the form was changed since.
   const launch = (data, sent) => {
@@ -144,13 +152,23 @@ export default function InterviewSetup({ user }) {
       return
     }
     if (reading) { setError('We are still reading your resume. Wait a moment, or cancel it in the resume section.'); return }
+    // Another tab may have changed or removed it a moment ago.
+    const resumeNow = loadResume(user.id)
+    setResume(resumeNow)
+    if (failedPdf === 'new') {
+      setFailedPdf('told')
+      setError(resumeNow.trim()
+        ? "We couldn't use the PDF you chose, so your questions will come from the resume text you already have. Check it in the resume section, or press Start interview again to go on."
+        : "We couldn't use your resume PDF, so no question will be about your resume. Add it in the resume section, or press Start interview again to go on without it.")
+      return
+    }
     busyRef.current = true
     setLoading(true)
     setError('')
     setOffer(null)
     const sent = {
       job_description: jd, interview_type: type, difficulty, count,
-      ...(resume.trim() && { resume }),
+      ...(resumeNow.trim() && { resume: resumeNow }),
       ...(name && { company_name: name }),
       ...(name && about.trim() && { company_about: about }),
     }
@@ -197,8 +215,8 @@ export default function InterviewSetup({ user }) {
                 </p>
               </div>
 
-              <Extra title="Your resume" status={reading ? 'Reading your resume' : resume.trim() ? `Added, ${countWords(resume)} words` : 'Get questions about your own work'} open={opened.resume} onToggle={open('resume')}>
-                <ResumeField userId={user.id} text={resume} setText={setResume} reading={reading} setReading={(on) => { setReading(on); if (!on) setError('') }} />
+              <Extra title="Your resume" status={reading ? 'Reading your resume' : failedPdf ? "We couldn't use that PDF" : resume.trim() ? `Added, ${countWords(resume)} words` : 'Get questions about your own work'} open={opened.resume} onToggle={open('resume')}>
+                <ResumeField userId={user.id} text={resume} setText={setResume} reading={reading} setReading={(on) => { setReading(on); if (!on) setError('') }} onFailed={resumeFailed} />
               </Extra>
               <Extra title="The company" status={company.trim() || 'Get a question about the company'} open={opened.company} onToggle={open('company')} last>
                 <div className="field">
@@ -234,7 +252,7 @@ export default function InterviewSetup({ user }) {
                   <input id="count" type="range" min={3} max={10} value={count} onChange={(e) => setCount(Number(e.target.value))} aria-valuetext={`${count} questions, about ${least} to ${most} minutes`} />
                   <output htmlFor="count">{count}</output>
                 </div>
-                <p className="hint">About {least} to {most} minutes, with up to {Math.min(MAX_FOLLOW_UPS, count - 1)} short follow-up questions. You can leave and come back to it.</p>
+                <p className="hint">About {least} to {most} minutes, with up to {MAX_FOLLOW_UPS} short follow-up questions. You can leave and come back to it.</p>
               </div>
 
               <Choices legend="Help during the interview" name="support" options={SUPPORT} value={support} onChange={(v) => { setSupport(v); setPref('support', v) }} />
