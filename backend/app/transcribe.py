@@ -80,12 +80,12 @@ def _reads_prompt(text: str, prompt: str) -> bool:
 def _is_only_prompt(text: str, prompt: str) -> bool:
     """The same for a whole transcript, which can also be just the fillers or just the skill names.
     Skill names alone are often a real answer ("Python, SQL, Git."), so for those only the
-    complete list counts, and only when it is longer than 3 words."""
+    complete list counts, and only when it is too long to be an answer."""
     if _reads_prompt(text, prompt):
         return True
     said, fillers = normalize(text), normalize(FILLERS)
     names = normalize(prompt).removeprefix(fillers).strip()
-    return (len(said.split()) >= 3 and _is_in(said, fillers)) or (len(said.split()) > 3 and said == names)
+    return (len(said.split()) >= 3 and _is_in(said, fillers)) or (len(said.split()) > 8 and said == names)
 
 
 def _get(obj, key, default=None):

@@ -233,7 +233,8 @@ def _place(plan: list, slots: list, returned) -> None:
     free = [i for i, q in enumerate(plan) if not q]
     by_position = dict(enumerate(free)) if len(returned) == len(free) else {}
     for n, q in enumerate(returned):
-        text = str(q.get("question") or "").strip() if isinstance(q, dict) else ""
+        text = q.get("question") if isinstance(q, dict) else ""
+        text = text.strip() if isinstance(text, str) else ""
         if not text or normalize(text) in asked:
             continue
         own, kind = by_position.get(n), str(q.get("type"))
@@ -278,7 +279,7 @@ def generate_interview(jd: str, interview_type: str, difficulty: str, count: int
         if not plan[i]:
             plan[i] = _general_question(slot, {normalize(q["question"]) for q in plan if q})
     return {
-        "role": str(data.get("role") or "").strip().strip('"')[:40] or "Interview Session",
+        "role": (data.get("role") if isinstance(data.get("role"), str) else "").strip().strip('"')[:40] or "Interview Session",
         "must_have_skills": [str(s) for s in _list(data.get("must_have_skills"))][:8],
         "nice_to_have_skills": [str(s) for s in _list(data.get("nice_to_have_skills"))][:5],
         "responsibilities": [str(s) for s in _list(data.get("responsibilities"))][:5],

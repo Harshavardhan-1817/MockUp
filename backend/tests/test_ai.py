@@ -115,8 +115,15 @@ def test_unanswered_scores_zero_without_asking_the_ai(monkeypatch):
 
 def test_credit_needs_the_students_own_words(monkeypatch):
     result = score(monkeypatch, ScriptedLLM(marked("behavioral", evidence="I led forty engineers at Google")))
-    assert all(item["mark"] == 1 and not item["verified"] for item in result["rubric"])
+    assert all(item["mark"] == 0 and not item["verified"] for item in result["rubric"])
     assert score(monkeypatch, ScriptedLLM(marked("behavioral", evidence="")))["final_score"] == 0
+
+
+def test_a_careless_copy_costs_full_marks_and_says_so(monkeypatch):
+    messy = " ".join(reversed(ANSWER.split()[:8]))
+    for mark, left in ((2, 1), (1, 1)):
+        item = score(monkeypatch, ScriptedLLM(marked("behavioral", mark=mark, evidence=messy)))["rubric"][0]
+        assert (item["mark"], item["verified"], "exact words" in item["note"]) == (left, False, mark == 2)
 
 
 def test_missing_marks_are_an_error_not_a_zero(monkeypatch):
@@ -202,10 +209,10 @@ def test_a_hindi_answer_is_scored(monkeypatch):
     ("I taught 25 students and 250 parents.", "twenty-five students and two hundred and fifty parents", "I taught 25 students and 250 parents."),
     ("It had 3000 users and 200000 rows.", "it had 3,000 users and 2 lakh rows", "It had 3000 users and 200000 rows."),
     # Invented ones still go.
-    ("I used JavaScript in 5 weeks.", "i used java and it was twenty weeks and five days", "I used [your project name] in 5 weeks."),
-    ("I used FastAPI for 40% less.", "it was fast and good", "I used [your project name] for [your number] less."),
-    ("I used MySQL.", "i used sql", "I used [your project name]."),
-    ("I built StudyBuddy with 5 people in 2024.", "I built it with a study group", "I built [your project name] with [your number] people in [your number]."),
+    ("I used JavaScript in 5 weeks.", "i used java and it was twenty weeks and five days", "I used [name] in 5 weeks."),
+    ("I used FastAPI for 40% less.", "it was fast and good", "I used [name] for [your number] less."),
+    ("I used MySQL.", "i used sql", "I used [name]."),
+    ("I built StudyBuddy with 5 people in 2024.", "I built it with a study group", "I built [name] with [your number] people in [your number]."),
     ("I saved [your number, like 40%].", "I saved time", "I saved [your number, like 40%]."),
 ])
 def test_invented_facts(improved, answer, expected):
@@ -321,7 +328,7 @@ def segment(text, no_speech=0.01, logprob=-0.2):
     ([segment(" Thank you.")], ""),
     ([segment(" Thanks for watching!"), segment(" Thank you. Bye.")], ""),
     ([segment(" Um, so, uh, okay, like, you know, hmm: React, Node.js, SQL.")], ""),
-    ([segment(" React, Node.js, SQL")], ""),
+    ([segment(" React, Node.js, SQL")], "React, Node.js, SQL"),
     ([segment(" The cat sat there", 0.9, -1.2)], ""),
     ([segment(" Um, so I used React."), segment(" Thank you.", 0.8, -0.5)], "Um, so I used React."),
     ([segment(" I used SQL."), segment(" Thank you.")], "I used SQL. Thank you."),
@@ -372,3 +379,32 @@ def test_unreadable_recording(monkeypatch):
 def test_prompt_length_is_limited():
     assert len(transcribe.build_prompt(", ".join(["Kubernetes"] * 500))) < 500
     assert transcribe.build_prompt("").endswith("hmm.")
+
+
+@pytest.mark.parametrize("quote, answer, found", [
+    ("I worked on the payments page", "So I basically worked on the payments page", "I basically worked on the payments page"),
+    ("I was working on my final year project", "I was, you know, working on my final year project", "I was, you know, working on my final year project"),
+    ("I worked on the payments page", "I worked on the the payments page", "I worked on the the payments page"),
+    ("I built an app in React", "I built a app in react", "I built a app in react"),
+    ("I built a web app ... in Python", "I built like a web app and wrote it in Python", "I built like a web app and wrote it in Python"),
+    ("improve the speed", "we didn't really improve the speed", "didn't really improve the speed"),
+    ("fixed the bug", "I do not think we ever really fixed the bug", "not think we ever really fixed the bug"),
+    ("we fixed the bug", "it was not easy but we fixed the bug", "we fixed the bug"),
+    ("the so like", "the so like thing worked", ""),
+])
+def test_tidied_quotes_still_match(quote, answer, found):
+    assert evaluate.find_quote(quote, answer).removeprefix("did") == found.removeprefix("did")
+
+
+@pytest.mark.parametrize("improved, answer, strict, expected", [
+    ("I spent two weeks on it for ten thousand users.", "I spent some time on it", True, "I spent [your number] weeks on it for [your number] users."),
+    ("It was one of my goals.", "it was my goal", True, "It was one of my goals."),
+    ("In my 2nd year I led the 1st team.", "in my second year I led the first team", True, "In my 2nd year I led the 1st team."),
+    ("In my 3rd year.", "at college", True, "In my [your number] year."),
+    ("It ran 24/7 on v2.0 of the app.", "it ran always", True, "It ran 24/7 on v2.0 of the app."),
+    ("I cached it with Redis on AWS.", "I cached it", True, "I cached it with [name] on [name]."),
+    ("I cached it with Redis.", "i used redis", True, "I cached it with Redis."),
+    ("It opens a connection with TCP.", "it opens a connection", False, "It opens a connection with TCP."),
+])
+def test_more_invented_facts(improved, answer, strict, expected):
+    assert evaluate.remove_invented_facts(improved, answer, strict_names=strict) == expected

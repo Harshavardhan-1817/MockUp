@@ -81,7 +81,7 @@ def words(text: str) -> list:
         if number:
             value, end = number
             key = f"{value:f}"
-            out.append(Word(key.rstrip("0").rstrip(".") if "." in key else key, raw[i].start, raw[end - 1].end))
+            out.append(Word(re.sub(r"\.0+$", "", key), raw[i].start, raw[end - 1].end))
             i = end
             continue
         key, start, end = raw[i]

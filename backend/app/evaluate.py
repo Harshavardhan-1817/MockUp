@@ -158,6 +158,12 @@ NEGATIONS = {
     "hardly", "barely", "rarely", "almost", "unable", "failed", "नहीं", "नही", "न", "ना", "मत", "nahi", "nahin",
 }
 HESITATION = re.compile(r"um+|uh+|uhm+|erm+|hm+")
+# Words an AI often tidies away or adds when it copies spoken English. They never decide a match.
+LIGHT_WORDS = {"a", "an", "the", "so", "like", "just", "really", "well", "basically", "literally", "actually"}
+LIGHT_PAIRS = {("you", "know"), ("i", "mean")}
+# Where a "not" stops applying to the words after it.
+CLAUSE_BREAKS = {"but", "and", "so", "then", "because", "which", "when", "before", "after", "if", "until", "instead"}
+NEGATION_REACH = 6
 MIN_QUOTE_WORDS = 3
 MIN_QUOTE_WORDS_CLOSING = 2
 WORDS_PER_SLIP = 7  # a quote may have one small difference per this many words
@@ -203,10 +209,25 @@ def _match_end(q: list, a: list, i: int, j: int, slips: int, last: str = ""):
     return end
 
 
+def _plain(text: str) -> list:
+    """The words that carry the meaning: without fillers, articles and stuttered repeats."""
+    kept, all_words, i = [], words(text), 0
+    while i < len(all_words):
+        key = all_words[i].key
+        if i + 1 < len(all_words) and (key, all_words[i + 1].key) in LIGHT_PAIRS:
+            i += 2
+            continue
+        stutter = kept and kept[-1].key == key and not _is_fixed(key)
+        if not (HESITATION.fullmatch(key) or key in LIGHT_WORDS or stutter):
+            kept.append(all_words[i])
+        i += 1
+    return kept
+
+
 def _find(quote: str, a: list, min_words: int, start: int = 0):
     """(first, last) index of the quote in the answer's words, or None."""
-    q = [w.key for w in words(quote) if not HESITATION.fullmatch(w.key)]
-    if not q or len(q) < min(min_words, len(a)):
+    q = [w.key for w in _plain(quote)]
+    if len(q) < min(2, len(a)) or not q or len(words(quote)) < min(min_words, len(a)):
         return None
     keys = [w.key for w in a]
     for slips in range(min(len(q) // WORDS_PER_SLIP, MAX_SLIPS) + 1):  # the closest match first
@@ -223,13 +244,13 @@ def find_quote(quote: str, answer: str, min_words: int = MIN_QUOTE_WORDS) -> str
     The words must be there in order. Only tiny copying slips are allowed, and never
     in a number or a word like "not".
     """
-    a = [w for w in words(answer) if not HESITATION.fullmatch(w.key)]
+    a = _plain(answer)
     found = _find(quote, a, min_words)
     parts = [p for p in re.split(r"\.{3,}|…", quote) if words(p)]
     if not found and len(parts) > 1:  # "I built ... with Flask": show everything in between too
         spots, start = [], 0
         for part in parts:
-            spot = _find(part, a, MIN_QUOTE_WORDS, start)
+            spot = _find(part, a, 2, start)
             if not spot:
                 return ""
             spots.append(spot)
@@ -238,9 +259,29 @@ def find_quote(quote: str, answer: str, min_words: int = MIN_QUOTE_WORDS) -> str
     if not found:
         return ""
     first, last = found
-    if first and a[first - 1].key in NEGATIONS:
-        first -= 1  # quoting "fixed the bug" out of "never fixed the bug" would be false
-    return answer[a[first].start:a[last].end]
+    # Quoting "fixed the bug" out of "I don't think we ever fixed the bug" would be false: show the "not" too.
+    for i in range(first - 1, max(first - 1 - NEGATION_REACH, -1), -1):
+        if a[i].key in CLAUSE_BREAKS or re.search(r"[.!?;,]", answer[a[i].end:a[i + 1].start]):
+            break
+        if a[i].key in NEGATIONS:
+            first = i
+            break
+    start, end = a[first].start, a[last].end
+    # Light words were left out of the match. Put one back when the quote starts or ends with it.
+    q, every = words(quote), words(answer)
+    before = [w for w in every if w.end <= start][-1:]
+    after = [w for w in every if w.start >= end][:1]
+    if before and before[0].key == q[0].key != a[first].key:
+        start = before[0].start
+    if after and after[0].key == q[-1].key != a[last].key:
+        end = after[0].end
+    return answer[start:end]
+
+
+def _mostly_said(quote: str, answer: str) -> bool:
+    """At least half of the quote's words are somewhere in the answer: a careless copy, not an invention."""
+    q, said = [w.key for w in _plain(quote)], {w.key for w in _plain(answer)}
+    return bool(q) and sum(k in said for k in q) * 2 >= len(q)
 
 
 def delivery_stats(answer: str, duration_sec, q_type: str, typed: bool) -> dict:
@@ -333,25 +374,43 @@ def _was_said(name: str, said: list) -> bool:
     return any(w in short | SHORT_NAMES.get(name, set()) for w in said)
 
 
-def remove_invented_facts(improved: str, answer: str) -> str:
-    """Replace numbers and made-up product names that the student never said
-    with [brackets] for the student to fill in. Text already in brackets is kept."""
+ORDINAL = re.compile(r"(?:st|nd|rd|th)\b", re.IGNORECASE)
+ORDINAL_WORDS = dict(enumerate("first second third fourth fifth sixth seventh eighth ninth tenth".split(), 1))
+# Capitalised words in the middle of a sentence: names of tools, companies and places.
+NAMES = re.compile(r"(?<=[a-z,;:] )(?!I\b)[A-Z][\w+#]*(?: [A-Z][\w+#]*)*")
+
+
+def remove_invented_facts(improved: str, answer: str, known: str = "", strict_names: bool = True) -> str:
+    """Replace numbers and names that the student never said with [brackets] for them to
+    fill in. Text already in brackets is kept. `known` is text whose names are fine to use,
+    such as the question. Without `strict_names` only names like "FastAPI" are checked,
+    because explaining a concept can need a term the student left out."""
     improved = improved.replace("**", "").replace("__", "")
-    said = [w.key for w in raw_words(answer)]
+    said = [w.key for w in raw_words(f"{answer} {known}")]
     said_numbers = {w.key for w in words(answer)}
 
     def fix_name(m):
-        return m.group(0) if _was_said(m.group(0).lower(), said) else "[your project name]"
+        return m.group(0) if any(_was_said(n.lower(), said) for n in m.group(0).split()) else "[name]"
 
     parts = re.split(r"(\[[^\]]*\])", improved)  # keep bracketed parts as they are
     for i, part in enumerate(parts):
         if part.startswith("["):
             continue
         for w in reversed(words(part)):
-            if part[w.start].isdigit() and w.key not in said_numbers:
-                rest = re.sub(r"^\s?%", "", part[w.end:])
-                part = part[:w.start] + "[your number]" + rest
+            if not w.key[0].isdigit() or w.key in said_numbers or w.key in ("0", "1") and not part[w.start].isdigit():
+                continue
+            before, after = part[:w.start], part[w.end:]
+            if re.search(r"\w[./-]?$", before) and part[w.start].isdigit() or re.match(r"/\d", after):
+                continue  # part of "v2.0" or "24/7"
+            ordinal = ORDINAL.match(after)
+            if ordinal:
+                if ORDINAL_WORDS.get(int(w.key) if w.key.isdigit() else 0) in said:
+                    continue
+                after = after[ordinal.end():]
+            part = before + "[your number]" + re.sub(r"^\s?(?:%|percent\b)", "", after)
         parts[i] = CAMEL.sub(fix_name, part)
+        if strict_names:
+            parts[i] = NAMES.sub(fix_name, parts[i])
     return "".join(parts)
 
 
@@ -478,10 +537,14 @@ Return ONLY valid JSON:
         mark = max(0, min(2, int(raw["mark"])))
         evidence = str(raw.get("evidence") or "").strip()
         said = find_quote(evidence, answer, min_words)
+        note = str(raw.get("note") or "")
         if mark > 0 and not said:
-            mark -= 1  # credit must be backed by the candidate's own words
-            if not evidence:
-                mark = 0
+            # Credit must be backed by the candidate's own words. A careless copy costs
+            # full marks, but only an invented or absent quote costs everything.
+            supported = min(mark, 1) if _mostly_said(evidence, answer) else 0
+            if supported < mark:
+                note = "The AI's quote for this didn't match your exact words, so it can't give full credit."
+            mark = supported
         marks[item_id] = mark
         rubric_out.append({
             "id": item_id,
@@ -490,7 +553,7 @@ Return ONLY valid JSON:
             "mark": mark,
             "status": ["missing", "partial", "present"][mark],
             "evidence": said,
-            "note": str(raw.get("note") or ""),
+            "note": note,
             "verified": bool(said),
         })
 
@@ -518,7 +581,9 @@ Return ONLY valid JSON:
         "fixes": fixes,
         "where_you_are": str(data.get("where_you_are") or ""),
         "next_step": str(data.get("next_step") or ""),
-        "improved_answer": remove_invented_facts(str(data.get("improved_answer") or ""), answer),
+        "improved_answer": remove_invented_facts(
+            str(data.get("improved_answer") or ""), answer,
+            known=f"{question} {skill}", strict_names=q_type != "technical"),
         "delivery": delivery,
     }
 
