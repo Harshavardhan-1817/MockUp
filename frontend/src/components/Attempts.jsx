@@ -61,15 +61,13 @@ export function BeforeAfter({ r, id, next, alone, onNext }) {
       <Items title={SLIPPED} items={change.slipped} />
       {r.follow_up?.answer && !latest.follow_up?.answer && <p className="hint">Your first try was marked together with its follow-up answer. The redo had no follow-up.</p>}
       {change.diff !== null && !change.hasChecklists && <p className="hint">Your first try has no checklist, because an older version of MockUp marked it. Compare the two scores with care.</p>}
-      {latest.unstored && (
-        <p className="notice notice-warn">{latest.unstored === 'kept'
-          ? 'This redo isn’t stored on your account yet. It’s kept on this device. Choose Continue on your dashboard to store it.'
-          : 'This redo couldn’t be stored on your account. It will be gone when you leave this page. Print the page if you want to keep it.'}</p>
-      )}
+      {/* one that is kept on this device has a RedoNote */}
+      {latest.unstored === 'lost' && <p className="notice notice-warn">This redo couldn’t be stored on your account. It will be gone when you leave this page. Print the page if you want to keep it.</p>}
 
       <div className="at-next no-print">
         <p>
-          {good ? <><b>Good enough, move on.</b> 7 or more means interview ready.</>
+          {good && change.change === 'lower' ? <b>Lower than your first try, but still interview ready.</b>
+            : good ? <><b>Good enough, move on.</b> 7 or more means interview ready.</>
             : usedUp ? <><b>That was the last of {MAX_REDOS} redos for this question.</b> Give another one a turn.</>
               : <><b>Try once more.</b>{latest.fixes.length > 0 && ' Fix the point below first.'}</>}
           {(good || usedUp) && !next && !alone && ' Every other question is at 7 or more, or you have redone it already.'}

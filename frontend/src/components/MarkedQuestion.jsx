@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { flushSync } from 'react-dom'
 import { attemptName, attemptsOf, latestOf, MAX_REDOS, redosUsed } from '../lib/attempts'
 import { TYPE_LABELS } from '../lib/levels'
 import { markUp } from '../lib/markup'
@@ -6,6 +7,7 @@ import { AttemptScores, AttemptSwitch, BeforeAfter } from './Attempts'
 import { Checklist } from './Checklist'
 import { CompanyCheck } from './CompanyCheck'
 import { LooseNotes, MarkedAnswer } from './MarkedAnswer'
+import { RedoNote } from './RedoNote'
 import { ReviewMark } from './ReviewMark'
 
 const goodOf = (a) => (a.strengths.length || !a.old.good ? a.strengths : [{ quote: '', why: a.old.good }])
@@ -19,17 +21,32 @@ function lineOf(a) {
   return a.where_you_are || a.old.note
 }
 
-/** One question: the score, one line and the first fix. The marked answer opens on demand. */
-export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggle, fresh, next, alone, onNext, onRedo, onReview }) {
+/** One question: the score, one line and the first fix. The marked answer opens on demand. `pending` = its redo that is not finished, see useRedo. */
+export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggle, fresh, next, alone, onNext, onRedo, onReview, pending, weakest }) {
   const latest = latestOf(r)
   const newest = latest.attempt || 0
   const [picked, setPicked] = useState(null)
+  // A redo that arrives while the student reads another attempt does not take its place.
+  const [before, setBefore] = useState(newest)
+  if (before !== newest) {
+    setBefore(newest)
+    if (open && picked === null) setPicked(before)
+  }
   const shown = picked ?? newest
   const facts = [TYPE_LABELS[r.question_type], r.skill && r.skill.toLowerCase() !== 'general' && r.question_type !== 'company' && r.skill, r.source === 'resume' && 'From your resume'].filter(Boolean)
   const first = fixesOf(latest)[0]
   const line = lineOf(latest)
   const redone = newest > 0
   const bodyId = `marked-${n}`
+  const questionable = (a) => !!interviewId && !a.unstored && a.status === 'answered' && !!(a.answer || a.follow_up?.answer)
+  const canQuestion = questionable(latest) && latest.rubric.some(i => i.id && i.mark < 2 && !latest.reviews.some(v => v.item_id === i.id))
+  const showChecklist = () => {
+    flushSync(() => { setPicked(newest); if (!open) onToggle() })
+    const checklist = document.getElementById(`checklist-${n}-${newest}`)
+    checklist.open = true
+    checklist.firstElementChild.focus({ preventScroll: true })
+    checklist.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  }
 
   return (
     <article className="sc-q" id={`question-${n}`} tabIndex={-1} aria-labelledby={`q-title-${n}`} aria-describedby={redone ? `q-change-${n}` : undefined}>
@@ -41,6 +58,7 @@ export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggl
         <AttemptScores r={r} fresh={fresh} />
       </div>
 
+      <RedoNote user={user} redo={pending} />
       {redone && <BeforeAfter r={r} id={`q-change-${n}`} next={next} alone={alone} onNext={onNext} />}
       {line && <p>{line}</p>}
       {first && (
@@ -54,9 +72,10 @@ export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggl
         <button className="btn btn-outline" aria-expanded={open} aria-controls={bodyId} onClick={onToggle}>
           {open ? 'Hide' : 'See'} {latest.status === 'not_answered' && !redone ? 'details' : 'marked answer'}<span className="sr-only"> to question {n}</span>
         </button>
-        {onRedo && redosUsed(r) < MAX_REDOS && (
+        {onRedo && redosUsed(r) < MAX_REDOS && (!pending || pending.state === 'stored') && (
           <button className="btn btn-outline" onClick={onRedo}>Redo this answer<span className="sr-only">, question {n}</span></button>
         )}
+        {canQuestion && <button className="sc-ask" onClick={showChecklist}>Think a mark is unfair? Question it in the checklist.<span className="sr-only"> Question {n}</span></button>}
       </div>
       {onRedo && open && r.question_type === 'company' && redosUsed(r) < MAX_REDOS && (
         <p className="hint no-print">A redo can’t check your facts about the company, because we don’t keep the whole About page text.</p>
@@ -68,11 +87,11 @@ export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggl
         {attemptsOf(r).map(a => (
           <div key={a.attempt} className="sc-attempt" hidden={a.attempt !== shown}>
             {redone && <h4 className="print-only">{attemptName(a.attempt)}, {a.final_score === null ? 'not scored' : `${a.final_score.toFixed(1)} out of 10`}</h4>}
-            <Attempt a={a} company={company} isNewest={a.attempt === newest} review={(item) => {
+            <Attempt a={a} company={company} isNewest={a.attempt === newest} checklistId={`checklist-${n}-${a.attempt}`} checklistOpen={weakest && a.attempt === newest} review={(item) => {
               if (!item.id || a.status !== 'answered') return null
               const review = a.reviews.find(v => v.item_id === item.id)
               // An attempt that is not on the account can't be looked at by the server.
-              if (!review && (!interviewId || a.unstored || !(a.answer || a.follow_up?.answer))) return null
+              if (!review && !questionable(a)) return null
               return (
                 <ReviewMark user={user} interviewId={interviewId} index={r.index} attempt={a.attempt} item={item}
                   answer={a.answer} followUp={a.follow_up?.answer || ''} review={review} onReply={onReview} />
@@ -85,8 +104,9 @@ export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggl
   )
 }
 
-/** The marked answer of one attempt. The newest one's line and first fix are already shown above it. */
-function Attempt({ a, company, isNewest, review }) {
+/** The marked answer of one attempt. The newest one's line and first fix are already shown above it. `review(item)` adds to a checklist item. */
+export function Attempt({ a, company, isNewest, review, checklistId, checklistOpen }) {
+  const [opened, setOpened] = useState(null) // the student's choice; until then it is open when it holds a reply
   const covered = a.rubric.filter(i => i.status === 'present').length
   const blank = a.status === 'not_answered'
   const good = goodOf(a)
@@ -132,7 +152,7 @@ function Attempt({ a, company, isNewest, review }) {
 
       <div className="sc-more">
         {a.rubric.length > 0 && !blank && (
-          <details>
+          <details id={checklistId} className="sc-checklist" open={opened ?? (checklistOpen || a.reviews.length > 0)} onToggle={e => setOpened(e.currentTarget.open)}>
             <summary>Checklist <span>{covered} of {a.rubric.length} fully covered</span></summary>
             <Checklist items={a.rubric}>{review}</Checklist>
           </details>

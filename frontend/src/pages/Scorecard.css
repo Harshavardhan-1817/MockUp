@@ -56,6 +56,9 @@
 .sc-first { padding-left: 12px; border-left: 2px solid var(--red); max-width: 44em; overflow-wrap: anywhere; }
 .sc-first b { font-weight: 600; }
 .sc-q-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.sc-ask { flex-basis: 100%; justify-self: start; min-height: 44px; padding: 6px 0; border: 0; background: none; text-align: left; color: var(--pen); font-size: .94rem; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--rule-strong); }
+.sc-ask:hover { text-decoration-color: currentColor; }
+.sc-checklist { scroll-margin-top: 72px; }
 .sc-q-body, .sc-attempt { display: grid; gap: 18px; }
 .sc-q-body { padding-top: 6px; }
 .sc-q-body > *, .sc-attempt > * { min-width: 0; }

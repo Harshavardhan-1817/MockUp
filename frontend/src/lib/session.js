@@ -20,6 +20,14 @@ export const MAX_HINTS = 3
 const keyFor = (userId) => `mockup:interview:${userId}`
 const memory = new Map() // used when localStorage is full or blocked
 const rooms = new Map()
+const watchers = new Set() // pages that only show how a redo is doing, see redoNow
+let telling = false
+/** Tells them a moment later, because the room can change while another page is drawn. */
+function tellWatchers() {
+  if (telling) return
+  telling = true
+  queueMicrotask(() => { telling = false; watchers.forEach(fn => fn()) })
+}
 const newId = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` // randomUUID needs https
 // Names this page. sessionStorage tells which page was here before a refresh: what that one left is ours.
 const PAGE = newId()
@@ -163,6 +171,7 @@ export function clearSession(userId) {
   memory.delete(userId)
   try { localStorage.removeItem(keyFor(userId)) } catch { /* storage blocked: nothing was stored */ }
   rooms.get(userId)?.forget()
+  tellWatchers()
 }
 
 /** Small remembered choices, such as the reading speed. */
@@ -196,9 +205,10 @@ function resultDetails(s, answer) {
 
 // elsewhere: '', 'open' = another tab has the interview, 'busy' = an answer is being given there.
 // tabCheck: '', 'asking' that tab, or 'refused' = it is still busy.
-// finish: 'idle', 'summary', 'saving', 'saved', 'failed', 'nothing' = no score to save, or 'left' = a redo was cancelled.
+// finish: 'idle', 'summary', 'saving', 'saved', 'failed', 'nothing' = no score to save, 'left' = a redo was cancelled,
+//   or 'kept' = the database refused the redo while the student was on another page, so it stays on this device.
 // refused: '' or why a redo can't be stored: 'gone' = no such interview, 'no' = trying again won't help.
-// redone: which redo was finished or left {interview_id, index, saved, result}, for the way back to its scorecard.
+// redone: which redo was finished or left {interview_id, index, saved, result, redos}, for the way back to its scorecard.
 // waiting: '', 'busy' or 'unreachable' = trying again soon. offline = paused until the connection is back.
 const EMPTY = { session: null, active: null, waiting: '', offline: false, needLogin: false, elsewhere: '', tabCheck: '', finish: 'idle', finishError: '', refused: '', redone: null, interview: null, offer: null }
 
@@ -207,7 +217,7 @@ class Room {
   constructor(userId) {
     this.userId = userId
     this.state = EMPTY
-    this.listeners = new Set()
+    this.listeners = new Set() // the interview page
     this.running = false
     this.owner = false // this page was the last to save the interview, as far as it knows
     this.busy = 0 // since when an answer is being given that is not saved yet
@@ -217,7 +227,7 @@ class Room {
 
   subscribe = (fn) => { this.listeners.add(fn); return () => this.listeners.delete(fn) }
   getState = () => this.state
-  set(patch) { this.state = { ...this.state, ...patch }; this.listeners.forEach(fn => fn()) }
+  set(patch) { this.state = { ...this.state, ...patch }; this.listeners.forEach(fn => fn()); tellWatchers() }
   forget() { this.busy = 0; this.owner = false; this.set(EMPTY) }
 
   save(session) {
@@ -301,7 +311,7 @@ class Room {
   /** Tell other tabs this one is in use, then score anything still waiting. */
   resume = () => {
     if (!this.state.session || this.state.elsewhere) return
-    const finish = ['failed', 'nothing'].includes(this.state.finish) ? 'idle' : this.state.finish
+    const finish = ['failed', 'nothing', 'kept'].includes(this.state.finish) ? 'idle' : this.state.finish
     this.set({ needLogin: false, offline: false, finish })
     this.save(this.state.session)
     this.askFollowUp()
@@ -317,8 +327,8 @@ class Room {
       this.save({ ...s, answers: s.answers.map(a => (a.state === 'failed' && a.unreachable ? { ...a, state: 'pending', error: '' } : a)) })
     }
     this.score()
-    // Only when the student is on the page, so results never open or move behind their back.
-    if (finish === 'failed' && this.saveUnreachable && this.listeners.size) this.finish(true)
+    // Only when the student is on the page, so results never open or move behind their back. A redo opens nothing.
+    if (finish === 'failed' && this.saveUnreachable && (s.redo || this.listeners.size)) this.finish(true)
   }
 
   takeOver = async () => {
@@ -465,6 +475,8 @@ class Room {
       this.running = false
       this.set({ active: null, waiting: '' })
     }
+    // A marked redo is stored right away, also when the student is on another page. finish() checks if it is ready.
+    if (this.state.session?.redo && this.state.finish === 'idle' && !this.state.needLogin) this.finish()
   }
 
   async scoreOne(s, answer) {
@@ -564,25 +576,33 @@ class Room {
     const result = s.answers[0].result
     if (!result) { this.set({ finish: 'nothing' }); return }
     const { interview_id, index } = s.redo
+    const { role_name, startedAt } = s
     // The id lets the scorecard see that a stored redo and this one are the same, after a lost reply.
-    const redone = { interview_id, index, saved: false, result: { ...result, client_id: s.client_id } }
+    const redone = { interview_id, index, role_name, startedAt, saved: false, result: { ...result, client_id: s.client_id } }
     this.set({ finish: 'saving', finishError: '', refused: '', redone })
     let saved = false
+    let redos = null
     try {
-      saved = (await api.saveRedo(this.userId, interview_id, { index, client_id: s.client_id, result }))?.saved === true
+      const reply = await api.saveRedo(this.userId, interview_id, { index, client_id: s.client_id, result })
+      saved = reply?.saved === true
+      redos = reply?.redos
     } catch (e) {
       if (!this.isCurrent(s.startedAt)) return
       if (e.status !== 405) { // 405 = a backend from before redos, which is the same as saved: false
         this.saveUnreachable = !e.status
+        if (e.status === 404) this.save({ ...this.state.session, gone: true }) // still known after a refresh
         const refused = e.status === 404 ? 'gone' : e.status >= 400 && e.status < 500 && ![401, 408, 429].includes(e.status) ? 'no' : ''
         this.set({ finish: 'failed', offline: !e.status && isOffline(), finishError: e.message, refused, needLogin: e.status === 401 })
         return
       }
     }
     if (!this.isCurrent(s.startedAt)) return
+    const { offer } = this.state
     // Not stored and nobody here to see it: keep it on the device until they come back.
-    if (!saved && !this.listeners.size) { this.set({ finish: 'idle' }); return }
-    this.endRedo('saved', { ...redone, saved })
+    if (!saved && (offer || !this.listeners.size)) { this.set({ finish: 'kept' }); return }
+    this.endRedo('saved', { ...redone, saved, redos })
+    // The student was asked whether this redo may make way for something new. It is stored, so it can.
+    if (offer) this.begin(offer.launch, offer.key)
   }
 
   endRedo(finish, redone) {
@@ -598,6 +618,87 @@ class Room {
     const { session, elsewhere } = this.state
     if (session?.redo && !elsewhere) this.endRedo('left', { interview_id: session.redo.interview_id, index: session.redo.index })
   }
+}
+
+// ---- for the pages that show a redo while the room works on it ----
+
+export function watchRedo(fn) {
+  watchers.add(fn)
+  return () => watchers.delete(fn)
+}
+
+const seen = new Map() // the last answer of redoNow, given again until something changes
+
+/**
+ * The student's redo that is not finished, or was finished and not shown yet; null when there is none.
+ * {state, interview_id, index, role_name, company_name, startedAt, result, redos, error}. `result` is there once it is marked. States:
+ *   'draft'      not submitted yet              'elsewhere'  answered, but not in the care of this tab
+ *   'marking', 'storing', 'offline', 'login'    'unmarked'   marking failed
+ *   'unstored'   storing failed, worth another try           'kept', 'refused'  it can't be stored
+ *   'gone'       the interview does not exist   'stored'     done, `redos` is the list the server has now
+ *   'lost'       done, but it can't be stored and only this page still has it
+ */
+export function redoNow(userId) {
+  const state = rooms.get(userId)?.state
+  let raw = null
+  try { raw = localStorage.getItem(keyFor(userId)) } catch { /* then it is in memory */ }
+  const last = seen.get(userId)
+  if (last && last.state === state && last.raw === raw) return last.redo
+  const redo = readRedo(userId, state)
+  seen.set(userId, { state, raw, redo })
+  return redo
+}
+
+function readRedo(userId, state) {
+  if (state?.finish === 'saved' && !state.session && state.redone) return { ...state.redone, state: state.redone.saved ? 'stored' : 'lost' }
+  const mine = !!state?.session && !state.elsewhere
+  const session = mine ? state.session : loadSession(userId)
+  if (!session?.redo || !hasProgress(session)) return null
+  const answer = session.answers[0]
+  const result = answer?.state === 'scored' ? { ...answer.result, client_id: session.client_id } : null
+  const about = { interview_id: session.redo.interview_id, index: session.redo.index, role_name: session.role_name, company_name: session.company_name, startedAt: session.startedAt, result, error: state?.finishError || '' }
+  const how = () => {
+    if (!answer) return 'draft'
+    if (session.gone && result) return 'gone'
+    if (!mine) return 'elsewhere'
+    if (state.needLogin) return 'login'
+    if (state.offline) return 'offline'
+    if (!result) return answer.state === 'failed' ? 'unmarked' : 'marking'
+    if (state.finish === 'kept') return 'kept'
+    if (state.finish === 'failed') return state.refused === 'no' ? 'refused' : 'unstored'
+    return 'storing'
+  }
+  return { ...about, state: how() }
+}
+
+/** The scorecard has taken over a redo that is 'stored' or 'lost'. */
+export function redoSeen(userId) {
+  const room = rooms.get(userId)
+  if (room?.state.finish === 'saved' && room.state.redone && !room.state.session) room.set(EMPTY)
+}
+
+/**
+ * Goes on with an answered redo after a refresh or a new login, without its page. One that another tab
+ * worked on last is left alone, because that tab may still be busy with it.
+ */
+export function carryOnRedo(userId) {
+  let room = rooms.get(userId)
+  if (!room) {
+    const session = loadSession(userId)
+    if (!session?.redo || !session.answers.length || session.gone || !pageBefore || readStored(userId)?.page !== pageBefore) return
+    room = new Room(userId)
+    room.state = { ...EMPTY, session }
+    rooms.set(userId, room)
+    room.resume()
+  } else if (room.state.session?.redo && room.state.session.answers.length && (room.state.needLogin || (room.state.offline && !isOffline()))) room.resume()
+}
+
+/** "Try again" outside the interview page: marks or stores the redo. */
+export function retryRedo(userId) {
+  const room = rooms.get(userId)
+  if (!room?.state.session?.redo) return
+  if (room.state.session.answers[0]?.state === 'failed') room.retry()
+  else room.resume()
 }
 
 /**
@@ -634,6 +735,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('online', () => rooms.forEach(room => room.reconnect()))
   window.addEventListener('storage', (e) => {
     for (const [userId, room] of rooms) if (e.key === keyFor(userId)) room.otherTabWrote()
+    tellWatchers()
   })
   window.addEventListener('pagehide', () => rooms.forEach(room => room.leaveBusy()))
 }

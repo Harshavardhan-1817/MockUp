@@ -17,3 +17,6 @@
 .rv-actions .btn-primary { min-width: 120px; }
 .rv-reply { margin-top: 8px; padding: 2px 0 2px 12px; border-left: 2px solid var(--margin-line); font-size: .95rem; display: grid; gap: 4px; overflow-wrap: anywhere; }
 .rv-quote { color: var(--ink-2); }
+.rv [aria-disabled='true'] { opacity: .55; cursor: not-allowed; }
+.rv-full { color: var(--amber); font-size: .95rem; }
+.rv-full:empty { margin-top: -10px; }

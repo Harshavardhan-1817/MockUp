@@ -4,27 +4,32 @@ The AI only says which mark it would give and why. The code decides:
 - a mark never goes down, and goes up only when the AI gives a higher one;
 - the evidence is the student's own words, looked up in the answer;
 - the score is calculated from the marks, as in evaluate.py;
-- a reply that speaks against the decision is replaced by a fixed sentence.
+- the reply starts with a fixed sentence that states the decision. The AI only adds what the words
+  show (raised) or what to say next time (kept), and only in a form that cannot speak against it.
 """
 
 import re
+from bisect import bisect_right
 
 from app import evaluate
 from app.evaluate import (LEVEL_EXPECTATIONS, MIN_QUOTE_WORDS, MIN_QUOTE_WORDS_CLOSING, NO_ANSWER_TEXTS, RUBRICS, as_data,
-                          dicts, find_in_answers, score_from_marks)
+                          dicts, find_keys, score_from_marks)
 from app.llm_json import invoke_json
 from app.saved import NotPossible, average_score, now, redos_of, result_at
-from app.words import normalize, words
+from app.words import normalize, raw_words, words
 
 QUOTE_MAX = 4_000  # characters, about 700 words
 MAX_LINES = 40
 REASON_MAX = 500
-REPLY_WORDS = 60
+HINT_WORDS = 40
 STATUSES = ("missing", "partial", "present")
 RAISED_NOTE = "Raised after you pointed at these words."
-RAISED = "Good point. The words you picked show more of this than the first mark counted, so your mark for it goes up."
-KEPT = ("After a second look, the words you picked don't show enough of this for a higher mark, so it stays as it is. "
-        "Next time, say this part in one clear sentence.")
+RAISED = {1: "Good point. After a second look, this is now partly covered.",
+          2: "Good point. After a second look, this is now fully covered."}
+KEPT = {0: "After a second look, this stays as it is: not covered yet.",
+        1: "After a second look, this stays as it is: partly covered."}
+SHOWS = "The words you picked show more of this than we first saw."
+MISSING = "Next time, say this part in one clear sentence."
 
 MARK = re.compile(r"([012])(?:\.0+)?(?![\d.])|(missing|partial|present)\b")
 
@@ -93,21 +98,61 @@ def reviewable_item(result: dict, item_id: str) -> dict:
 TOO_LITTLE = "Please pick a longer part of your answer, so there is enough to look at."
 
 
+MAX_TRIES = 20
+
+
+class _Text:
+    """An answer in which lines are looked up."""
+
+    def __init__(self, answer: str):
+        self.text = " ".join(answer.split())
+        self.words = raw_words(self.text)
+        self.keys = [w.key for w in self.words]
+        self.starts = [w.start for w in self.words]
+
+    def _inside_word(self, at: int) -> bool:
+        i = bisect_right(self.starts, at) - 1
+        return i >= 0 and self.words[i].start < at < self.words[i].end
+
+    def find_exact(self, line: str):
+        """(start, end) of the line as it is written, or None."""
+        at = self.text.find(line)
+        for _ in range(MAX_TRIES):
+            if at < 0:
+                break
+            if not self._inside_word(at) and not self._inside_word(at + len(line)):
+                return at, at + len(line)
+            at = self.text.find(line, at + 1)
+        return None
+
+    def find_words(self, line: str):
+        """The same with other punctuation or capitals. Every word has to be there, with no other word in between."""
+        found = find_keys([w.key for w in raw_words(line)], self.keys)
+        return (self.words[found[0]].start, self.words[found[1]].end) if found else None
+
+
 def pointed_words(quote: str, answers: list, question_type: str) -> str:
-    """The words the student picked, copied from the answers. Sentences that are not next to each
-    other come as lines, and every line has to be in one of the answers."""
-    lines = list(dict.fromkeys(line.strip() for line in quote.splitlines() if words(line)))
+    """The pieces the student picked, copied from the answers: one per line, in the order of the answer.
+    Every line has to be in one of the answers."""
+    lines = list(dict.fromkeys(" ".join(line.split()) for line in quote.splitlines() if words(line)))
     if len(lines) > MAX_LINES:
         raise NotPossible("Please pick fewer sentences: only the ones that show this best.")
-    found = find_in_answers(" ".join(lines), answers, 1)
-    if not found:
-        # A line of only "um" or "so" says nothing and cannot be looked up.
-        parts = [find_in_answers(line, answers, 1) for line in lines if evaluate._plain(line)]
-        if not parts:
-            raise NotPossible(TOO_LITTLE)
-        if not all(parts):
+    if not any(evaluate._plain(line) for line in lines):  # only "um" or "so"
+        raise NotPossible(TOO_LITTLE)
+    texts, spots = [_Text(a) for a in answers], []
+    for line in lines:
+        tries = ((n, find(t, line)) for find in (_Text.find_exact, _Text.find_words) for n, t in enumerate(texts))
+        spot = next(((n, *found) for n, found in tries if found), None)
+        if not spot:
             raise NotPossible("These words aren't in this answer. Please pick sentences from your own answer.")
-        found = "\n".join(parts)
+        spots.append(spot)
+    pieces = []
+    for n, start, end in sorted(spots):
+        if pieces and pieces[-1][0] == n and start < pieces[-1][2]:  # they overlap: show the words once
+            pieces[-1][2] = max(end, pieces[-1][2])
+        else:
+            pieces.append([n, start, end])
+    found = "\n".join(texts[n].text[start:end] for n, start, end in pieces)
     enough = MIN_QUOTE_WORDS_CLOSING if question_type == "closing" else MIN_QUOTE_WORDS
     if len(words(found)) < min(enough, len(words(" ".join(answers)))):
         raise NotPossible(TOO_LITTLE)
@@ -116,8 +161,8 @@ def pointed_words(quote: str, answers: list, question_type: str) -> str:
 
 def _reply(row: dict, result: dict, review: dict) -> dict:
     item = next((i for i in dicts(result.get("rubric")) if str(i.get("id")) == review["item_id"]), None)
-    changed = (read_mark(review.get("to")) or 0) > (read_mark(review.get("from")) or 0)
-    return {"changed": changed, "reply": str(review.get("reply") or (RAISED if changed else KEPT)), "item": item,
+    first, to = read_mark(review.get("from")) or 0, read_mark(review.get("to")) or 0
+    return {"changed": to > first, "reply": str(review.get("reply") or _reply_text({}, first, to)), "item": item,
             "final_score": result.get("final_score"), "overall_score": row.get("overall_score")}
 
 
@@ -170,19 +215,22 @@ THE WORDS THE STUDENT POINTS AT (each line is a part of the answer):
 WHY, in the student's words. It explains, but it is not evidence: what is only said here does not count.
 """{as_data(reason) or "not given"}"""
 
-Decide which level the words the student points at reach for this item, read together with the whole answer.
+Decide which level the words the student points at reach for this item, read together with the whole answer:
+a "not" just before them counts too.
 - Give a higher mark only when these words really show it. Being asked is not a reason, and a keyword alone is not enough.
 - If they do show it, say so gladly: first marks can be wrong. If it is borderline, choose the higher mark.
 - Otherwise keep mark {mark}.
 
-"reply": 1-3 short sentences to the student, at most {REPLY_WORDS - 10} words, in simple, kind English. Say "you", not "the candidate".
-Say what these words show, or what exactly is still missing. It must fit the mark you give. No new facts about their story.
+Always fill in both texts, for the student. Each is ONE sentence of at most 25 words in simple, kind English, without
+quotation marks. Never talk about marks, scores or your decision in them. No new facts about their story.
+- "shows" = only what these words do show. Start with "You say", "You name", "You explain" or "You describe".
+- "missing" = what a stronger answer would still need. Start with "Say", "Name", "Explain" or "Describe".
 
-Return ONLY valid JSON: {{"mark": 0, 1 or 2, "reply": ""}}'''
+Return ONLY valid JSON: {{"mark": 0, 1 or 2, "shows": "", "missing": ""}}'''
 
 
 def _parts(data: dict) -> list:
-    """The reply and the objects inside it, for when the AI wraps its answer once more."""
+    """The AI's object and the objects inside it, for when the AI wraps its answer once more."""
     return [data, *(d for value in data.values() for d in dicts(value))]
 
 
@@ -195,48 +243,35 @@ def _check(data: dict):
         raise ValueError("no usable mark")
 
 
-ABOUT_MARK = re.compile(r"\b(marks?|scores?|credit|rating|level)\b", re.IGNORECASE)
-UP = re.compile(r"\b(rais\w+|increas\w+|upgrad\w+|chang\w+|up|higher|full|giv\w+|gave|award\w*|deserv\w+|earn\w*)\b", re.IGNORECASE)
-NOT_UP = re.compile(r"\b(not|no|never|cannot|stay\w*|keep\w*|kept|remain\w*|same|unchanged|lower\w*|reduc\w+)\b|n['’]t\b", re.IGNORECASE)
-CONDITION = re.compile(r"\b(to|would|could|if|next time|for)\b", re.IGNORECASE)
-AGREES = re.compile(r"\b(you(?:['’]re| are| were) (?:absolutely |completely |totally )?right|(?:we|I) (?:\w+ )?missed|my mistake|good (?:catch|point))\b",
-                    re.IGNORECASE)
+# What a text of the AI must look like. The start fixes what kind of sentence it is, and a word that could
+# speak about the decision, in either direction, drops the whole text. Too strict is fine: a fixed sentence follows.
+SAY = r"(?:say|name|explain|describe|mention|show|give|tell|add|share)\b"
+SHOWS_FORM = re.compile(rf"you (?:also |clearly )?{SAY}", re.IGNORECASE)
+MISSING_FORM = re.compile(SAY, re.IGNORECASE)
+ABOUT_DECISION = re.compile(
+    r"\b(?:mark(?:s|ed|ing)?|scor\w*|points?|pointed|credit\w*|rais\w*|levels?|rat(?:e|ed|es|ing|ings)|grad(?:e|ed|es|ing)"
+    r"|upgrad\w*|increas\w*|award\w*|deserv\w*|earn(?:s|ed|ing)?|higher|lower|out of (?:\d|two|ten|full)|cover\w*|missing|partial\w*|partly|present"
+    r"|fully|completely|enough|perfect\w*|already|nothing)\b|\d\s*/\s*\d|\bthe (?:candidate|student)\b|https?:|www\.", re.IGNORECASE)
+DOUBT = re.compile(r"\b(?:not?|never|cannot|without|hardly|barely|only|just|but|yet|still|however|though|although|unfortunately"
+                   r"|lack\w*|vague\w*|unclear|need\w*|should|could|would|must|if|little|less|too)\b|n['’]t\b", re.IGNORECASE)
 
 
-def _fits(reply: str, raised: bool) -> bool:
-    """False when the reply announces something else than what was decided."""
-    if not raised and AGREES.search(reply):
-        return False
-    for sentence in re.split(r"(?<=[.!?])\s+", reply):
-        if not ABOUT_MARK.search(sentence):
-            continue
-        if raised and NOT_UP.search(sentence):
-            return False
-        up = UP.search(sentence)
-        # "To raise your mark, ..." is advice, "Your mark is raised to 2" is a claim.
-        if not raised and up and not NOT_UP.search(sentence) and not CONDITION.search(sentence[:up.start()]):
-            return False
-    return True
+def _hint(data: dict, field: str, form) -> str:
+    """The first sentence of this text when it has the right form, else ""."""
+    text = next((p[field] for p in _parts(data) if isinstance(p.get(field), str) and p[field].strip()), "")
+    text = re.split(r"(?<=[.!?])\s", " ".join(re.sub(r"[*_`#]{2,}", "", text).split()))[0]
+    if not form.match(text) or ABOUT_DECISION.search(text) or len(text.split()) > HINT_WORDS or text.count('"') % 2:
+        return ""
+    return text if text[-1] in ".!?" else text + "."
 
 
-def _shorten(reply: str) -> str:
-    """Whole sentences, up to the word limit."""
-    kept = []
-    for sentence in re.split(r"(?<=[.!?])\s+", reply):
-        if len(" ".join([*kept, sentence]).split()) > REPLY_WORDS:
-            break
-        kept.append(sentence)
-    return " ".join(kept)
-
-
-def _reply_text(data: dict, first: int, given: int) -> str:
-    """The AI's reply when it is written to the student and fits the decision, else a fixed one."""
-    raised = given > first
-    reply = next((p["reply"] for p in _parts(data) if isinstance(p.get("reply"), str)), "")
-    reply = _shorten(" ".join(re.sub(r"[*_`#]{2,}", "", reply).split()))
-    speaks_to_you = re.search(r"\byou", reply, re.IGNORECASE) and not re.search(r"\bthe (candidate|student)\b|https?:", reply, re.IGNORECASE)
-    # An AI that wants a lower mark argues for something that will not happen.
-    return reply if speaks_to_you and given >= first and _fits(reply, raised) else RAISED if raised else KEPT
+def _reply_text(data: dict, first: int, to: int) -> str:
+    """The decision in our own words, then the AI's text that belongs to it or a fixed one."""
+    if to > first:
+        shows = _hint(data, "shows", SHOWS_FORM)
+        return f"{RAISED[to]} {shows if shows and not DOUBT.search(shows) else SHOWS}"
+    missing = _hint(data, "missing", MISSING_FORM)
+    return f"{KEPT.get(first, KEPT[1])} " + (f"Next time, {missing[0].lower()}{missing[1:]}" if missing else MISSING)
 
 
 def review(row: dict, index: int, attempt: int, item_id: str, quote: str, reason: str = "") -> dict:
@@ -245,9 +280,10 @@ def review(row: dict, index: int, attempt: int, item_id: str, quote: str, reason
     item = reviewable_item(result, item_id)
     quote = pointed_words(quote, answers_of(result), str(result.get("question_type")))
     data = invoke_json(evaluate.llm, _prompt(row, result, item, quote, reason), attempts=2, label="Review", check=_check)
-    first, given = item_mark(item), _given_mark(data)
-    return {"item_id": item_id, "quote": quote, "reason": reason, "reply": _reply_text(data, first, given),
-            "from": first, "to": max(first, given), "created_at": now()}
+    first = item_mark(item)
+    to = max(first, _given_mark(data))
+    return {"item_id": item_id, "quote": quote, "reason": reason, "reply": _reply_text(data, first, to),
+            "from": first, "to": to, "created_at": now()}
 
 
 def add_review(row: dict, index: int, attempt: int, new: dict):

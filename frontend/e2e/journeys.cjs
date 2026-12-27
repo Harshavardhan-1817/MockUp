@@ -128,6 +128,19 @@ async function open(browser, api) {
       await page.fill('textarea', text)
       await button('Submit answer').click()
     },
+    // Holds back the replies of one address until open() lets them through, or fail() drops them. Nothing depends on timing.
+    hold: async (address) => {
+      let over = false
+      let decide
+      const decision = new Promise(resolve => { decide = resolve })
+      const handler = async (r) => {
+        if (over || r.request().method() === 'OPTIONS') return r.fallback()
+        return await decision === 'open' ? r.fallback() : r.abort()
+      }
+      await context.route(address, handler)
+      const end = (how) => { over = true; decide(how) } // the route stays: taking it away can let a held request through
+      return { open: () => end('open'), fail: () => end('fail') }
+    },
     stored: () => page.evaluate(() => JSON.parse(localStorage.getItem('mockup:interview:u1'))),
   }
   return s
@@ -795,6 +808,212 @@ const journeys = {
     await s.page.waitForURL(`**/scorecard/${id}`)
     await s.page.locator('#question-1').getByText('couldn’t be stored').waitFor()
     assert.equal(await s.stored(), null)
+  },
+  'redo left while it is marked: the scorecard shows it by itself once stored': async (s) => {
+    const { page } = s
+    const note = page.locator('#question-1 .rn')
+    const gate = await s.hold('**/evaluate')
+    const { id } = await s.redo(1)
+    await s.typeRedo()
+    await page.getByText('Marking your answer').waitFor()
+    await page.getByRole('link', { name: 'Leave' }).click()
+    await s.scorecard()
+    await note.getByText('is being marked').waitFor()
+    assert.equal(await s.redoButton(1).count(), 0, 'not a second one at the same time')
+    const other = page.locator('#question-4').getByRole('button', { name: 'See marked answer' })
+    await other.focus()
+    await other.evaluate(e => e.scrollIntoView({ block: 'center' }))
+    const top = () => other.evaluate(e => Math.round(e.getBoundingClientRect().top))
+    const before = await top()
+    const storing = await s.hold('**/interview/*/redo')
+    await gate.open()
+    await note.getByText('being stored now').waitFor()
+    await storing.open()
+    await note.getByText('marked and stored').waitFor()
+    await page.locator('#question-1 .at-change').waitFor()
+    assert.ok(await other.evaluate(e => e === document.activeElement), 'the focus stayed')
+    assert.ok(Math.abs(await top() - before) <= 2, `the page did not jump: ${before} to ${await top()}`)
+    const redos = async () => (await s.history('u1')).find(r => r.id === id).results[0].redos?.length
+    assert.equal(await redos(), 1)
+    assert.equal(await s.stored(), null)
+    // A refresh in the middle, on the scorecard: this tab goes on with it.
+    const again = await s.hold('**/evaluate')
+    await s.redoButton(1).click()
+    await s.typeRedo()
+    await page.getByText('Marking your answer').waitFor()
+    await page.getByRole('link', { name: 'Leave' }).click()
+    await note.getByText('is being marked').waitFor()
+    await page.reload()
+    await note.getByText('is being marked').waitFor()
+    await again.open()
+    await note.getByText('marked and stored').waitFor()
+    assert.equal(await redos(), 2)
+    // Seen on the dashboard too.
+    const last = await s.hold('**/evaluate')
+    await s.redoButton(1).click()
+    await s.typeRedo()
+    await page.getByText('Marking your answer').waitFor()
+    await page.getByRole('link', { name: 'MockUp home' }).click()
+    await page.getByText('being marked now').waitFor()
+    await page.locator('.db-list a').first().waitFor() // loaded before the redo was stored
+    await last.open()
+    await page.getByRole('heading', { name: 'Your redo is marked' }).waitFor()
+    await page.locator('.db-list a').first().click()
+    await page.locator('#question-1').getByText('last of 3 redos').waitFor()
+  },
+  'redo without a connection is stored when it is back, without its page': async (s) => {
+    const { page } = s
+    const { id } = await s.redo(1)
+    await s.inRedo()
+    await s.button('Type instead').click()
+    await page.fill('textarea', ANSWER)
+    const gate = await s.hold('**/interview/*/redo')
+    await s.button('Submit answer').click()
+    await page.getByText('Storing it with your interview.').waitFor()
+    await page.getByRole('link', { name: 'Leave' }).click()
+    await s.scorecard()
+    await s.context.setOffline(true)
+    await gate.fail()
+    const note = page.locator('#question-1 .rn')
+    await note.getByText('waiting for a connection').waitFor()
+    await page.locator('#question-1 .at-change').waitFor() // the result is there already
+    await s.context.setOffline(false)
+    await note.getByText('marked and stored').waitFor()
+    assert.equal((await s.history('u1')).find(r => r.id === id).results[0].redos.length, 1)
+  },
+  'redo of an interview that is gone can still be read': async (s) => {
+    const { page } = s
+    const { id } = await s.redo(1)
+    await s.inRedo()
+    const cors = { 'access-control-allow-origin': '*' }
+    await s.context.route(`**/interview/${id}**`, r => (r.request().method() === 'OPTIONS' ? r.fallback() : r.fulfill({ status: 404, json: { detail: "We couldn't find this interview." }, headers: cors })))
+    await s.context.route('**/interview/history/**', r => (r.request().method() === 'OPTIONS' ? r.fallback() : r.fulfill({ json: { history: [] }, headers: cors })))
+    await s.typeRedo()
+    await page.getByText("We couldn't store this redo").waitFor()
+    await s.button('View it anyway').click()
+    const seen = async () => {
+      await page.getByRole('heading', { name: 'This interview is gone' }).waitFor()
+      assert.ok((await page.locator('.ma-sheet').innerText()).includes('In my college project'), 'the answer')
+      assert.match(await page.locator('.sc-q .mark, .sc-q .hand').first().innerText(), /\d\.\d/)
+      await page.getByRole('heading', { name: 'What to fix' }).waitFor()
+    }
+    await seen()
+    await page.reload()
+    await seen()
+    await page.getByRole('link', { name: 'Go to dashboard' }).click()
+    await page.getByText('no longer on your account').waitFor()
+    assert.equal(await page.getByRole('link', { name: 'Continue' }).count(), 0)
+    await page.getByRole('link', { name: 'See your redo' }).click()
+    await seen()
+    await page.getByRole('link', { name: 'Go to dashboard' }).click()
+    await s.button('Discard').click()
+    await s.button('Discard').click()
+    await page.getByText('Your answer sheet is blank').waitFor()
+    assert.equal(await page.getByText('Your redo is still').count(), 0)
+  },
+  'a mark is questioned: raised, kept, and found again': async (s) => {
+    const { page } = s
+    const { id } = (await s.history('u1'))[0]
+    const q = page.locator('#question-4')
+    const items = q.locator('.ck > li')
+    const ask = async (label) => {
+      const item = items.filter({ hasText: label })
+      await item.getByRole('button', { name: 'Question this mark' }).click()
+      await item.getByText('never down').waitFor()
+      await item.locator('.rv-pieces button').nth(1).click()
+      const gate = await s.hold('**/interview/*/review')
+      await item.getByRole('button', { name: 'Send' }).focus()
+      await page.keyboard.press('Enter')
+      const sending = item.getByRole('button', { name: 'Checking' })
+      await sending.waitFor()
+      assert.ok(await sending.evaluate(e => e === document.activeElement), 'the focus stays on the button')
+      return { item, gate }
+    }
+    await page.goto(`${WEB}/scorecard/${id}`)
+    await s.scorecard()
+    await q.getByRole('button', { name: 'Think a mark is unfair?' }).click()
+    await q.locator('details[open] .ck').waitFor()
+    assert.match(await page.evaluate(() => document.activeElement.innerText), /^Checklist/)
+    const labels = await items.filter({ has: page.locator('.rv-open') }).locator('.ck-line b').allInnerTexts()
+    assert.ok(labels.length >= 2, `two marks to question: ${labels}`)
+    const before = await q.locator('.sc-q-head .hand').innerText()
+    // An error keeps the choice and the focus.
+    const first = await ask(labels[0])
+    await first.gate.fail()
+    await first.item.getByRole('alert').getByText(/reach the server/).waitFor()
+    assert.match(await page.evaluate(() => document.activeElement.innerText), /^Send/)
+    await s.mode({ review: 'raise' })
+    await page.keyboard.press('Enter')
+    await first.item.getByText('Mark raised').waitFor()
+    assert.ok(Number(await q.locator('.sc-q-head .hand').innerText()) > Number(before), 'the score went up')
+    await s.mode({ review: 'keep' })
+    const second = await ask(labels[1])
+    await second.gate.open()
+    await second.item.getByText('It stays the same').waitFor()
+    assert.equal(await q.getByText('already questioned').count(), 0)
+    const { overall_score } = (await s.history('u1')).find(r => r.id === id)
+    assert.equal(await page.locator('.sc-score .hand').innerText(), overall_score.toFixed(1))
+    await page.reload()
+    await s.scorecard()
+    await q.getByRole('button', { name: 'See marked answer' }).click()
+    await q.getByText('Mark raised').waitFor() // the checklist is open by itself
+    await q.getByText('It stays the same').waitFor()
+  },
+  'two tabs question the same mark: the second sees the first decision': async (s) => {
+    const { page } = s
+    await s.mode({ review: 'keep' })
+    const { id } = (await s.history('u1'))[0]
+    const other = await s.context.newPage()
+    for (const p of [page, other]) {
+      await p.goto(`${WEB}/scorecard/${id}`)
+      await p.locator('#question-4').getByRole('button', { name: 'Think a mark is unfair?' }).click()
+      await p.locator('#question-4 .rv-open').first().click()
+    }
+    const form = (p) => p.locator('#question-4 .ck > li', { has: p.locator('.rv-form:not([hidden])') })
+    const words = await form(page).locator('.rv-pieces button').allInnerTexts()
+    await form(page).locator('.rv-pieces button').nth(0).click()
+    await form(page).getByRole('button', { name: 'Send' }).click()
+    await page.locator('#question-4 .rv-reply').getByText('It stays the same').waitFor()
+    await form(other).locator('.rv-pieces button').nth(2).click()
+    await form(other).getByRole('button', { name: 'Send' }).click()
+    const reply = other.locator('#question-4 .rv-reply')
+    await reply.getByText('already questioned this mark').waitFor()
+    const text = await reply.innerText()
+    assert.ok(text.includes(words[0].replace(/[.!?]$/, '')) && !text.includes(words[2].replace(/[.!?]$/, '')), text)
+    assert.equal((await s.history('u1'))[0].results[3].reviews.length, 1)
+  },
+  'a redo that is not stored is not dropped by the next one without asking': async (s) => {
+    const { page } = s
+    const dialog = page.getByRole('dialog')
+    await s.mode({ updates: false })
+    const { id } = await s.redo(1)
+    await s.typeRedo()
+    await page.waitForURL(`**/scorecard/${id}`)
+    await page.locator('#question-1 .at-change').waitFor()
+    await s.redoButton(4).click()
+    await dialog.waitFor()
+    await s.button('Stay here').click()
+    await dialog.waitFor({ state: 'detached' })
+    assert.ok(await page.locator('#question-1 .at-change').isVisible())
+    await s.redoButton(4).click()
+    await s.button('Go on without it').click()
+    await s.inRedo()
+    // Left while it was stored: it is still there, and is not offered as an empty redo.
+    const gate = await s.hold('**/interview/*/redo')
+    await s.typeRedo()
+    await page.getByText('Storing it with your interview.').waitFor()
+    await page.getByRole('link', { name: 'Leave' }).click()
+    await s.scorecard()
+    await gate.open()
+    await page.locator('#question-4 .rn').getByText('couldn’t be stored').waitFor()
+    assert.ok((await s.stored()).redo)
+    await s.redoButton(1).click()
+    await page.getByText('You have an unfinished redo').waitFor()
+    await s.button('Delete it and redo').click()
+    await s.inRedo()
+    await page.goto(`${WEB}/dashboard`) // nothing said or written
+    await page.locator('.db-list a').first().waitFor()
+    assert.equal(await page.getByText('Finish your redo').count(), 0)
   },
   'an unfinished interview is not lost to a redo, nor the reverse': async (s) => {
     const { page } = s

@@ -8,6 +8,7 @@ import { own, owned } from '../lib/owned'
 import { MAX_HINTS, describeUnfinished, getPref, hasProgress, minWords, openFollowUp, openRoom, questionType, setPref } from '../lib/session'
 import { canRecord, micError, openMic, record } from '../lib/recorder'
 import { canSpeak, speak } from '../lib/voice'
+import { LoseDialog } from '../components/LoseDialog'
 import { Logo, Spinner } from '../components/ui'
 import './InterviewRoom.css'
 
@@ -37,8 +38,10 @@ function hintsFor(question, type) {
   ].filter(Boolean).slice(0, MAX_HINTS)
 }
 
-/** What the scorecard needs to show the redo. `kept` = not stored yet, but still on this device, so it can be stored later. */
-const redoneState = ({ index, saved, result }, kept = false) => ({ redone: { index, saved, result, kept } })
+/** What the scorecard needs to show the redo. */
+const redoneState = ({ index, saved, result }) => ({ redone: { index, saved, result } })
+/** The way to its question while the redo is still on this device. The scorecard gets everything else from the room. */
+const waitingState = (user, { index }) => own(user, { redone: { index, waiting: true } })
 
 export default function InterviewRoom({ user }) {
   const { state, key } = useLocation()
@@ -164,10 +167,10 @@ export default function InterviewRoom({ user }) {
         <Logo to="/dashboard" />
         {session.role_name && <span className="rm-role">{session.role_name}</span>}
         {!!session.answers.length && !done && <span className="rm-scored">{scored} of {session.answers.length} scored</span>}
-        <Link className="btn rm-quiet" to={redo ? `/scorecard/${redo.interview_id}` : '/dashboard'} onClick={leaveUntouched}>Leave</Link>
+        <Link className="btn rm-quiet" to={redo ? `/scorecard/${redo.interview_id}` : '/dashboard'} state={redo && hasProgress(session) ? waitingState(user, redo) : undefined} onClick={leaveUntouched}>Leave</Link>
       </header>
       {leaving && (
-        <LoseDialog
+        <LoseDialog room
           title="Leave without this answer?" detail="The answer you are giving now isn't saved yet and will be lost. Your earlier answers are kept."
           stay="Stay here" leave="Leave" onStay={leaving.stay} onLeave={leaving.go}
         />
@@ -207,26 +210,6 @@ export default function InterviewRoom({ user }) {
         </main>
       )}
     </div>
-  )
-}
-
-/** Recording goes on behind it, so staying loses nothing. */
-function LoseDialog({ title, detail, stay, leave, onStay, onLeave }) {
-  const ref = useRef(null)
-  useEffect(() => {
-    const dialog = ref.current
-    dialog.showModal()
-    return () => dialog.close()
-  }, [])
-  return (
-    <dialog className="rm-dialog" ref={ref} aria-labelledby="rm-leave" onCancel={(e) => { e.preventDefault(); onStay() }}>
-      <h2 id="rm-leave">{title}</h2>
-      <p>{detail}</p>
-      <div className="rm-row">
-        <button className="btn rm-primary" autoFocus onClick={onStay}>{stay}</button>
-        <button className="btn rm-secondary" onClick={onLeave}>{leave}</button>
-      </div>
-    </dialog>
   )
 }
 
@@ -717,7 +700,7 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
         )}
       </div>
       {losing && (
-        <LoseDialog
+        <LoseDialog room
           title={losing === 'type' ? 'Type instead of using your recording?' : redo ? 'Cancel this redo?' : followUp ? 'Skip this follow-up?' : 'Skip this question?'}
           detail={phase === 'failed' ? 'Your recording will be deleted. You can also try again to turn it into text.' : `What you wrote for it will be deleted.${redo ? ' Your saved answer and its score stay.' : ''}`}
           stay="Keep my answer" leave={losing === 'type' ? 'Delete and type' : redo ? 'Delete and go back' : 'Skip and delete'} onStay={() => setLosing('')} onLeave={() => (losing === 'type' ? startTyping() : skipNow())}
@@ -999,7 +982,7 @@ function Finish({ user, room, session, active, waiting, offline, needLogin, fini
   useEffect(() => { if (allScored && finish === 'idle' && !needLogin) room.finish() }, [allScored, finish, needLogin, room])
 
   // One that may still be stored stays on this device, so it can be saved later.
-  const viewRedo = () => (refused === 'no' ? room.showRefused() : navigate(`/scorecard/${redone.interview_id}`, { state: own(user, redoneState(redone, true)) }))
+  const viewRedo = () => (refused === 'no' ? room.showRefused() : navigate(`/scorecard/${redone.interview_id}`, { state: waitingState(user, redone) }))
 
   const marking = waiting === 'busy' ? 'The scoring service is busy. We will try again in a moment.'
     : waiting === 'unreachable' ? "We can't reach the server. We will try again in a moment."
@@ -1007,7 +990,7 @@ function Finish({ user, room, session, active, waiting, offline, needLogin, fini
   // A redo is one answer, so its words are about that one.
   const redoWords = () => (needLogin ? ['Sign in to get your score', 'Your answer is safe on this device. Sign in again, then choose Continue on your dashboard.']
     : offline ? ["You're offline", `Your ${allScored ? 'result' : 'answer'} is safe on this device. We carry on by ourselves when you are back online.`]
-    : finish === 'failed' && refused ? ["We couldn't store this redo", finishError]
+    : finish === 'failed' && refused ? ["We couldn't store this redo", refused === 'gone' ? 'The interview it belongs to is no longer on your account. Your marked answer is kept on this device.' : finishError]
     : finish === 'failed' ? ['Your result is safe on this device', `It isn't stored with your interview yet. ${finishError}`]
     : building ? ['Your answer is marked', 'Storing it with your interview.']
     : failed ? ["We couldn't score your answer", 'Nothing was stored. Your answer is kept on this device, so you can try again now or come back later.']
@@ -1057,7 +1040,7 @@ function Finish({ user, room, session, active, waiting, offline, needLogin, fini
         {!offline && finish !== 'failed' && !building && failed > 0 && (
           <button className="btn rm-primary" onClick={() => room.retry()}>{failed > 1 ? 'Try all again' : 'Try again'}</button>
         )}
-        {redo && !needLogin && !building && !allScored && (failed > 0 || waiting || offline) && <Link className="btn rm-secondary" to={`/scorecard/${redo.interview_id}`}>Back to the scorecard</Link>}
+        {redo && !needLogin && !building && !allScored && (failed > 0 || waiting || offline) && <Link className="btn rm-secondary" to={`/scorecard/${redo.interview_id}`} state={waitingState(user, redo)}>Back to the scorecard</Link>}
         {finish === 'idle' && !needLogin && !offline && scored > 0 && (failed > 0 || waiting) && (
           <button className="btn rm-secondary" onClick={() => room.finish(true)}>Finish without {answers.length - scored === 1 ? 'it' : 'these'}</button>
         )}

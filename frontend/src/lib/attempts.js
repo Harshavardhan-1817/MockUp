@@ -87,8 +87,29 @@ const PIECE = 20
  * Every piece is copied from the answer as it is.
  */
 export function splitSentences(answer) {
-  const sentences = String(answer ?? '').match(/[^\n]*?(?:[.!?]+["'”’)]*(?=\s|$)|[।॥。！？]+|\n|$)/gu) || []
+  const found = String(answer ?? '').match(/[^\n]*?(?:[.!?]+["'”’)]*(?=\s|$)|[।॥。！？]+|\n|$)/gu) || []
+  const sentences = []
+  found.forEach((part, i) => {
+    if (i && goesOn(sentences.at(-1), part)) sentences[sentences.length - 1] += part
+    else sentences.push(part)
+  })
   return sentences.flatMap(cutLong).map(s => s.trim()).filter(s => /[\p{L}\p{N}]/u.test(s))
+}
+
+// Something always follows these. The second list can also end a sentence, so there the next letter decides.
+const SHORT = /^(?:e\.?g|i\.?e|dr|mr|mrs|ms|prof|sr|jr|st|smt|vs|fig|डॉ|प्रो)$/iu
+const MAYBE_SHORT = /^(?:etc|approx|dept|govt|univ|inc|ltd|pvt|co|no|vol|b\.?tech|m\.?tech|b\.?sc|m\.?sc|b\.?com|m\.?com|b\.?e|m\.?e|ph\.?d)$/iu
+
+/** Whether the full stop at the end of `before` belongs to a short form, an initial or a list number. */
+function goesOn(before, after) {
+  const word = /(?:^|[\s([{"'“‘])([^\s([{"'“‘]+)\.$/u.exec(before)?.[1]
+  const next = after.trimStart()
+  if (!word || !next) return false
+  if (SHORT.test(word) || /^(?:\p{L}\.)+\p{L}$/u.test(word)) return true
+  if (/^\p{Lu}$/u.test(word)) return word !== 'I' || /^\p{Lu}\./u.test(next)
+  if (/^no$/i.test(word)) return /^\p{N}/u.test(next)
+  if (MAYBE_SHORT.test(word)) return /^[\p{Ll}\p{N}(,]/u.test(next)
+  return /^\p{N}+$/u.test(word) && before.trim() === `${word}.` // "1. First I ..."
 }
 
 function cutLong(sentence) {
@@ -100,7 +121,7 @@ function cutLong(sentence) {
     piece.push(word)
     const left = words.length - i - 1
     const pause = piece.length >= 8 && /[,;:،]\s*$/.test(word)
-    if (left >= 5 && (pause || piece.length >= PIECE)) pieces.push([])
+    if (left >= 5 && (pause || piece.length >= PIECE) && !goesOn(word.trimEnd(), words[i + 1])) pieces.push([])
   })
   return pieces.map(p => p.join(''))
 }
@@ -111,14 +132,43 @@ function changeResult(interview, index, change) {
   return { ...interview, results: interview.results.map((r, i) => (i === index ? change(r) : r)) }
 }
 
-/** A redo that is not on the account, added for this visit. `kept` = it is still on this device and can be stored later. */
-export function withUnstoredRedo(interview, { index, result, kept }) {
+/** A redo that is not on the account, added for this visit. `kept` = it is still on this device. */
+export function withUnstoredRedo(interview, { index, result }, kept) {
   if (!result || typeof result !== 'object' || !interview.results?.[index]) return interview
   return changeResult(interview, index, (r) => {
     const redos = Array.isArray(r.redos) ? r.redos : []
     const known = result.client_id && redos.some(x => x?.client_id === result.client_id)
     return known ? r : { ...r, redos: [...redos, { ...result, unstored: kept ? 'kept' : 'lost' }] }
   })
+}
+
+/** A redo that was stored while the page was open. `redos` = the list the server has now. */
+export function withStoredRedo(interview, { index, result, redos }) {
+  if (!interview.results?.[index]) return interview
+  return changeResult(interview, index, (r) => {
+    const now = Array.isArray(r.redos) ? r.redos : []
+    if (now.some(x => x?.client_id === result.client_id)) return r // the page has it already, maybe with newer marks
+    return { ...r, redos: Array.isArray(redos) && redos.length > now.length ? redos : [...now, result] }
+  })
+}
+
+const plain = (text) => (String(text ?? '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || []).join(' ')
+
+/**
+ * The server only looks at a mark once and then repeats its first decision. When what it stored is about
+ * other words or another reason, that review is marked as `earlier`. It may leave out a line of only "um".
+ */
+export function noteEarlier(interview, { index, attempt, item_id, quote, reason }) {
+  const at = (r) => (attempt ? r?.redos?.[attempt - 1] : r)
+  const stored = at(interview.results?.[index])?.reviews?.find?.(v => v?.item_id === item_id)
+  if (!stored) return interview
+  const mine = plain(quote)
+  const theirs = plain(stored.quote)
+  const ours = plain(stored.reason) === plain(reason) && String(stored.quote ?? '').split('\n').every(l => mine.includes(plain(l)))
+    && quote.split('\n').map(plain).every(l => l.split(' ').length < 4 || theirs.includes(l))
+  if (ours) return interview
+  const mark = (r) => ({ ...r, reviews: r.reviews.map(v => (v === stored ? { ...v, earlier: true } : v)) })
+  return changeResult(interview, index, r => (attempt ? { ...r, redos: r.redos.map((x, i) => (i === attempt - 1 ? mark(x) : x)) } : mark(r)))
 }
 
 /** Puts the reply to a questioned mark on the page: the item, the scores and the review itself. */

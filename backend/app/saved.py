@@ -6,12 +6,13 @@ Loading and storing it is done in main.py.
 
 import json
 import math
+import re
 from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.evaluate import RUBRICS, dicts
+from app.evaluate import RUBRICS, SUMMARY_TEXT_MAX, dicts, score_from_marks
 
 MAX_REDOS = 3
 RESULT_MAX = 100_000  # characters of a stored result as JSON; a full answer with its feedback is far below this
@@ -61,29 +62,36 @@ class RedoResult(BaseModel):
 
 
 def clean_redo(result: dict) -> dict:
-    """The result without the parts that only the server adds. ValueError when it is not a usable result."""
+    """The result without the parts that only the server adds, and with the score its marks give.
+    ValueError when it is not a usable result."""
     result = {k: v for k, v in result.items() if k not in ("redos", "reviews", "session")}
-    RedoResult.model_validate(result)
+    checked = RedoResult.model_validate(result)
+    scale = [r[:3] for r in RUBRICS[checked.question_type]]
+    if checked.status == "not_answered":
+        result["final_score"] = result["answer_quality"] = 0.0
+    elif sorted((i.id, i.weight) for i in checked.rubric) == sorted((r[0], r[2]) for r in scale):
+        # Another checklist comes from an older version of the app, so its score is kept.
+        result["final_score"] = result["answer_quality"] = score_from_marks(scale, {i.id: i.mark for i in checked.rubric})
     if len(json.dumps(result, ensure_ascii=False, allow_nan=False)) > RESULT_MAX:
         raise ValueError("too large")
     return result
 
 
 class FocusArea(BaseModel):
-    area: str = Field("", max_length=500)
-    why: str = Field("", max_length=2000)
-    how: str = Field("", max_length=2000)
+    area: str = Field("", max_length=SUMMARY_TEXT_MAX)
+    why: str = Field("", max_length=SUMMARY_TEXT_MAX)
+    how: str = Field("", max_length=SUMMARY_TEXT_MAX)
 
 
 class Summary(BaseModel):
-    headline: str = Field(min_length=1, max_length=2000)
+    headline: str = Field(min_length=1, max_length=SUMMARY_TEXT_MAX)
     strengths: List[str] = Field([], max_length=10)
     focus: List[FocusArea] = Field([], max_length=10)
-    next_session: str = Field("", max_length=2000)
+    next_session: str = Field("", max_length=SUMMARY_TEXT_MAX)
 
     @model_validator(mode="after")
     def strengths_are_sentences(self):
-        if any(len(s) > 2000 for s in self.strengths):
+        if any(len(s) > SUMMARY_TEXT_MAX for s in self.strengths):
             raise ValueError("too long")
         return self
 
@@ -122,11 +130,17 @@ def set_summary(row: dict, summary: dict):
     return {"results": row["results"]}, {}
 
 
+def _number(score) -> float:
+    """A score as a number, also when an older row has it as text. 0 when it is none, as in the browser."""
+    if isinstance(score, str) and re.fullmatch(r"\s*\d+(\.\d+)?\s*", score):
+        return float(score)
+    return score if isinstance(score, (int, float)) and math.isfinite(score) else 0
+
+
 def average_score(results: list):
     """The same as averageScore in frontend/src/lib/levels.js, also in how it rounds."""
     scored = [r for r in dicts(results) if r.get("status") != "not_scored"]
     if not scored:
         return None
-    scores = [r.get("final_score") for r in scored]
-    total = sum(s for s in scores if isinstance(s, (int, float)))
+    total = sum(_number(r.get("final_score")) for r in scored)
     return math.floor(total / len(scored) * 10 + 0.5) / 10

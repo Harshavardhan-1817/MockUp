@@ -53,7 +53,7 @@ export function prefillFrom(interview) {
 /** Reviews of single marks. Without a reply or an item there is nothing to show. */
 function readReviews(items) {
   return list(items)
-    .map(v => ({ item_id: text(v.item_id), quote: text(v.quote), reason: text(v.reason), reply: text(v.reply), from: number(v.from), to: number(v.to), unstored: v.unstored === true }))
+    .map(v => ({ item_id: text(v.item_id), quote: text(v.quote), reason: text(v.reason), reply: text(v.reply), from: number(v.from), to: number(v.to), unstored: v.unstored === true, earlier: v.earlier === true }))
     .filter(v => v.item_id)
 }
 

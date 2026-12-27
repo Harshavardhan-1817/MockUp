@@ -56,19 +56,19 @@ All three load the student's own interview, change one part of it and store it a
 
 ### POST /interview/{id}/redo
 In: `index` (question, from 0), `client_id` (one per redo, reused on every retry), `result` (a result plus `question` and `answer`, as in results[]; `status` answered or not_answered, never not_scored).
-Out: `{"saved": bool, "redos": [result, ...]}` (only the stored ones). At most 3 per question, a fourth is 422. `result` is at most 100,000 characters as JSON. The first answer, its score and `overall_score` never change.
+Out: `{"saved": bool, "redos": [result, ...]}` (only the stored ones). At most 3 per question, a fourth is 422. `result` is at most 100,000 characters as JSON. The first answer, its score and `overall_score` never change. The redo's score is recalculated from its marks when it has the current checklist.
 
 ### POST /interview/{id}/review
 "Question this mark." In: `index`, `attempt` (0 = first answer, 1-3 = that redo), `item_id` (rubric item with mark 0 or 1), `quote` (the student's own words that the marker missed), `reason` (optional, at most 500 characters).
 Out: `{"saved": bool, "changed": bool, "reply": "...", "item": <rubric item>, "final_score": x, "overall_score": x}`
 - 422 with a clear sentence when `quote` is not in that answer (or its follow-up answer), or the mark is already full.
 - A mark can only stay or go up, and only on the words the student pointed at: they become the evidence. `reason` explains, it is not evidence. The score is recalculated by the code from the marks.
-- `quote` can hold several sentences, one per line: at most 4,000 characters and 40 lines, and at least 3 words in total (2 for a closing question) unless the answer is shorter. A raised item's `evidence` then has the same line breaks.
+- `quote` can hold several sentences, one per line: at most 4,000 characters and 40 lines, and at least 3 words in total (2 for a closing question) unless the answer is shorter. A raised item's `evidence` is exactly the picked pieces, one per line, in the order of the answer.
 - A redo that is not stored can't be reviewed.
 - One review per item and attempt. Asking again gives the first decision back, without a new AI call.
 
 ### PUT /interview/{id}/summary
-In: `summary` (as from /evaluate/summary). Out: `{"saved": bool}`. For interviews saved without one; an earlier one is replaced.
+In: `summary` (as from /evaluate/summary). Out: `{"saved": bool}`. For interviews saved without one; an earlier one is replaced. Each text is at most 2,000 characters.
 
 ## Shapes the frontend stores
 **interview** = one row of the `interviews` table:

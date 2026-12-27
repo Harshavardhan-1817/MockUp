@@ -523,11 +523,10 @@ def fake_review(prompt: str) -> dict:
     first = int(re.search(r"FIRST MARK: (\d)", prompt).group(1))
     pointed = _between(prompt, 'is a part of the answer):\n"""', '"""')
     shows_it = item_id not in SIGNALS or re.search(SIGNALS[item_id], pointed, re.IGNORECASE)
-    if mode["review"] == "raise" or (mode["review"] == "auto" and shows_it):
-        return {"mark": 2 if mode["review"] == "raise" else first + 1,
-                "reply": "These words do show it. You said it in your own way, and that counts."}
-    return {"mark": first, "reply": "I can see what you mean, but these words don't show it clearly yet. "
-                                    "Next time, say in one sentence what you did or what came out of it."}
+    raised = mode["review"] == "raise" or (mode["review"] == "auto" and bool(shows_it))
+    return {"mark": 2 if mode["review"] == "raise" else first + raised,
+            "shows": "You say it in your own way, and these words do show it.",
+            "missing": "Say in one sentence what you did or what came out of it."}
 
 
 def fake_summary(prompt: str) -> dict:

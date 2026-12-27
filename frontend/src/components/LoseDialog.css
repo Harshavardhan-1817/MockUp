@@ -1,0 +1,6 @@
+.ld { margin: auto; width: min(440px, calc(100% - 32px)); padding: 24px; border: 1px solid var(--rule-strong); border-radius: var(--r-lg); background: var(--sheet); color: var(--ink); }
+.ld::backdrop { background: rgb(6 10 20 / .7); }
+.ld p { margin: 10px 0 20px; color: var(--ink-2); }
+.ld-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.ld-room { border-color: var(--room-line); background: var(--room-2); color: var(--room-text); }
+.ld-room p { color: var(--room-dim); }

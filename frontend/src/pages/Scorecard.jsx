@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../lib/api'
-import { latestOf, nextToRedo, redoLaunch, weakestQuestion, withReview, withSummary, withUnstoredRedo } from '../lib/attempts'
+import { latestOf, nextToRedo, noteEarlier, redoLaunch, weakestQuestion, withReview, withStoredRedo, withSummary, withUnstoredRedo } from '../lib/attempts'
 import { TYPE_LABELS, LEVEL_NAMES, SUPPORT_NAMES, levelFor } from '../lib/levels'
-import { errorText, interviewTitle, overallScore, prefillFrom, readResults, readSession, shortDate } from '../lib/results'
-import { clearSession } from '../lib/session'
+import { errorText, interviewTitle, overallScore, prefillFrom, readResult, readResults, readSession, shortDate } from '../lib/results'
+import { clearSession, redoSeen } from '../lib/session'
+import { useRedo } from '../lib/useRedo'
 import { own, owned } from '../lib/owned'
 import { LevelChip, Spinner, TopBar } from '../components/ui'
 import { LoadError } from '../components/LoadError'
-import { MarkedQuestion } from '../components/MarkedQuestion'
+import { LoseDialog } from '../components/LoseDialog'
+import { Attempt, MarkedQuestion } from '../components/MarkedQuestion'
+import { RedoNote } from '../components/RedoNote'
 import { ScoreMark } from '../components/ScoreMark'
 import './Scorecard.css'
 
@@ -18,7 +21,7 @@ export default function Scorecard({ user }) {
   const state = owned(user, useLocation().state)
   const passed = state?.interview
   if (id) return <SavedCard key={id} id={id} user={user} passed={String(passed?.id) === id ? passed : null} redone={state?.redone} />
-  if (passed) return <Card interview={passed} unsaved={!!state.unsaved} user={user} />
+  if (passed) return <PassedCard passed={passed} unsaved={!!state.unsaved} user={user} />
   return (
     <Shell>
       <h1>No scorecard to show</h1>
@@ -37,11 +40,24 @@ function Shell({ children, actions }) {
   )
 }
 
-/** `redone` = the redo the student comes back from: {index, saved, result}. */
+/** An interview that could not be saved: only this page has it. */
+function PassedCard({ passed, unsaved, user }) {
+  const [interview, setInterview] = useState(passed)
+  return <Card interview={interview} onChange={setInterview} unsaved={unsaved} user={user} />
+}
+
+const FRESH_WAIT = 5000 // how long a reply to a questioned mark may wait for the stored interview
+
+/** `redone` = the redo the student comes back from: {index, saved, result}, or {index, waiting} when it is not finished. */
 function SavedCard({ id, user, passed, redone }) {
   const navigate = useNavigate()
-  const lost = redone && redone.saved !== true ? redone : null // only this page still has it
+  const [lostHere, setLostHere] = useState(null)
+  const lost = lostHere || (redone && redone.saved !== true && !redone.waiting ? redone : null) // only this page still has it
+  const anyRedo = useRedo(user.id)
+  const redo = anyRedo?.interview_id === id ? anyRedo : null
   const [load, setLoad] = useState(passed ? { status: 'ready', interview: passed } : { status: 'loading' })
+  const [arrived, setArrived] = useState(null) // a redo that was stored while this page was open
+  const changes = useRef(0) // a copy that was asked for before the last change is out of date
   const fetchIt = useCallback(() => (
     api.interview(user.id, id)
       .then(interview => setLoad(interview ? { status: 'ready', interview } : { status: 'missing' }))
@@ -55,9 +71,49 @@ function SavedCard({ id, user, passed, redone }) {
     else navigate({ hash: window.location.hash }, { replace: true, state: null })
   }, [loadFirst, fetchIt, navigate])
 
-  if (load.status === 'ready') {
-    return <Card interview={lost ? withUnstoredRedo(load.interview, lost) : load.interview} user={user} redone={redone} />
+  const withLost = (interview) => (lost ? withUnstoredRedo(interview, lost) : interview)
+  const change = (fn) => {
+    changes.current++
+    setLoad(now => (now.interview ? { ...now, interview: fn(withLost(now.interview)) } : now))
   }
+  /** The interview as it is stored now, or null when it can't be had or the page changed meanwhile. */
+  const getFresh = async () => {
+    const asked = ++changes.current
+    const fresh = await api.interview(user.id, id).catch(() => null)
+    return fresh && asked === changes.current ? fresh : null
+  }
+  const onReview = async (asked, reply) => {
+    // One mark is looked at once, so the reply can be the first decision, about words chosen in another tab.
+    const fresh = reply.saved === true
+      ? await Promise.race([getFresh(), new Promise(resolve => setTimeout(() => resolve(null), FRESH_WAIT))]) : null
+    change(now => (fresh ? noteEarlier(fresh, asked) : withReview(now, asked, reply)))
+  }
+
+  const seenAs = useRef('')
+  const followRedo = useEffectEvent(() => {
+    const before = seenAs.current
+    seenAs.current = redo?.state || ''
+    if (redo?.state === 'stored') {
+      change(now => withStoredRedo(now, redo))
+      if (before && before !== 'stored') setArrived(redo)
+      redoSeen(user.id)
+    } else if (redo?.state === 'lost') {
+      setLostHere(redo) // the student left the interview page just before the reply
+      redoSeen(user.id)
+    } else if (!redo && before && !['stored', 'lost'].includes(before)) {
+      // Another tab stored or deleted it.
+      getFresh().then(fresh => { if (fresh) change(() => fresh) })
+    }
+  })
+  const ready = load.status === 'ready'
+  useEffect(() => { if (ready) followRedo() }, [ready, redo])
+
+  if (ready) {
+    const interview = withLost(load.interview)
+    const shown = !redo?.result ? interview : redo.state === 'stored' ? withStoredRedo(interview, redo) : withUnstoredRedo(interview, redo, redo.state !== 'lost')
+    return <Card interview={shown} onChange={change} onReview={onReview} user={user} redone={redone} pending={redo && !['stored', 'lost'].includes(redo.state) ? redo : arrived} />
+  }
+  if (load.status === 'missing' && redo) return <GoneCard user={user} redo={redo} />
   return (
     <Shell>
       {load.status === 'loading' && (
@@ -73,14 +129,49 @@ function SavedCard({ id, user, passed, redone }) {
       {load.status === 'error' && (
         <LoadError title="We couldn't load this scorecard" error={load.error} onRetry={() => { setLoad({ status: 'loading' }); fetchIt() }} />
       )}
+      {load.status === 'error' && redo && <RedoNote user={user} redo={redo} />}
       {load.status === 'error' && lost && <p>Your redo isn’t lost. You’ll see it here when the scorecard loads, so keep this page open.</p>}
     </Shell>
   )
 }
 
-function Card({ interview: loaded, unsaved, user, redone }) {
+/** The interview does not exist any more, but this device still has a redo of one of its answers. */
+function GoneCard({ user, redo }) {
+  const a = redo.result && readResult(redo.result)
+  usePrintOpen()
+  return (
+    <Shell>
+      <header>
+        <h1>This interview is gone</h1>
+        <p className="sc-lead">
+          {a ? 'It’s no longer on your account, so your redo can’t be stored with it. Your redo is below. Only this device has it, so print the page if you want to keep it.'
+            : 'It’s no longer on your account, so a redo can’t be stored with it.'}
+        </p>
+      </header>
+      {a ? (
+        <article className="sc-q" aria-labelledby="sc-gone">
+          <div className="sc-q-head">
+            <div>
+              <p className="sc-q-type">Your redo of question {redo.index + 1}</p>
+              <h2 id="sc-gone">{a.question}</h2>
+            </div>
+            <ScoreMark score={a.final_score} />
+          </div>
+          <div className="sc-attempt"><Attempt a={a} company={redo.company_name} isNewest={false} review={() => null} /></div>
+        </article>
+      ) : <RedoNote user={user} redo={redo} />}
+      <div className="sc-actions no-print">
+        <Link className="btn btn-primary" to="/dashboard">Go to dashboard</Link>
+        {a && <button className="btn btn-outline" onClick={() => window.print()}>Print or save as PDF</button>}
+      </div>
+    </Shell>
+  )
+}
+
+/** `onChange` gets a function that changes the interview. `pending` = a redo of one of these answers that is not finished, or just was. */
+function Card({ interview, onChange, onReview, unsaved, user, redone, pending }) {
   const navigate = useNavigate()
-  const [interview, setInterview] = useState(loaded) // questioned marks and a late summary change it
+  const [leaving, setLeaving] = useState(null) // what to do once the student agrees to lose the redo that only this page has
   usePrintOpen()
   const { questions, job_description: jd, interview_type: type, difficulty, role_name } = interview
   const session = readSession(interview)
@@ -92,6 +183,8 @@ function Card({ interview: loaded, unsaved, user, redone }) {
   const olderMarking = results.some(r => r.status === 'answered' && !r.rubric.length)
   const facts = [session.company_name, TYPE_LABELS[type], LEVEL_NAMES[difficulty], SUPPORT_NAMES[session.support], shortDate(interview.created_at)].filter(Boolean).join(' · ')
 
+  const onlyHere = results.some(r => r.redos.some(x => x.unstored === 'lost'))
+  const askFirst = (go) => (onlyHere ? setLeaving(() => go) : go())
   const retrySame = () => navigate('/interview', {
     state: own(user, { questions, jd, type, difficulty, role_name, jd_profile: { must_have_skills: session.must_have_skills }, support: session.support || 'practice', company_name: session.company_name, company_about: '' }),
   })
@@ -108,6 +201,7 @@ function Card({ interview: loaded, unsaved, user, redone }) {
     const linked = Number(/^#question-(\d+)$/.exec(window.location.hash)?.[1]) - 1
     return [results[linked] ? linked : weakestQuestion(results)]
   })
+  const [weakestAt] = useState(() => weakestQuestion(results))
   const showQuestion = (i, behavior) => {
     const el = document.getElementById(`question-${i + 1}`)
     el?.focus({ preventScroll: true })
@@ -129,6 +223,10 @@ function Card({ interview: loaded, unsaved, user, redone }) {
   return (
     <Shell>
       {unsaved && <Unsaved interview={interview} user={user} />}
+      {leaving && (
+        <LoseDialog title="Leave without your redo?" detail="Your last redo couldn’t be stored on your account, so only this page has it. If you go on, its answer and marks are gone. To keep them, stay here and print the page first."
+          stay="Stay here" leave="Go on without it" onStay={() => setLeaving(null)} onLeave={leaving} />
+      )}
 
       <header className="sc-head">
         <div>
@@ -168,7 +266,7 @@ function Card({ interview: loaded, unsaved, user, redone }) {
 
       <div className="sc-actions no-print">
         {/* starting another interview would replace answers that aren't saved yet */}
-        {!unsaved && questions?.length > 0 && <button className="btn btn-primary" onClick={retrySame}>Retry same questions</button>}
+        {!unsaved && questions?.length > 0 && <button className="btn btn-primary" onClick={() => askFirst(retrySame)}>Retry same questions</button>}
         {!unsaved && <Link className="btn btn-outline" to="/setup" state={own(user, { prefill: prefillFrom(interview) })}>New questions</Link>}
         <button className="btn btn-quiet" onClick={() => window.print()}>Print or save as PDF</button>
         {!unsaved && questions?.some?.(q => q?.type === 'company') && (
@@ -176,7 +274,7 @@ function Card({ interview: loaded, unsaved, user, redone }) {
         )}
       </div>
 
-      <Coaching user={user} interview={interview} results={results} summary={session.summary} onSummary={summary => setInterview(now => withSummary(now, summary))} />
+      <Coaching user={user} interview={interview} results={results} summary={session.summary} onSummary={summary => onChange(now => withSummary(now, summary))} />
 
       <section aria-labelledby="sc-questions">
         <h2 id="sc-questions">Your marked answers</h2>
@@ -184,8 +282,8 @@ function Card({ interview: loaded, unsaved, user, redone }) {
           <MarkedQuestion key={i} user={user} interviewId={interview.id} r={r} n={i + 1} company={session.company_name}
             open={open.includes(i)} onToggle={() => setOpen(now => (now.includes(i) ? now.filter(x => x !== i) : [...now, i]))}
             fresh={i === redoneAt} next={next} alone={results.length === 1} onNext={() => goTo(nextAt)}
-            onRedo={interview.id && r.question ? () => redo(r) : null}
-            onReview={(asked, reply) => setInterview(now => withReview(now, asked, reply))} />
+            onRedo={interview.id && r.question ? () => askFirst(() => redo(r)) : null}
+            onReview={onReview} pending={pending?.index === r.index ? pending : null} weakest={i === weakestAt} />
         ))}
         {!results.length && <p className="sc-lead">No answers were saved with this interview.</p>}
       </section>

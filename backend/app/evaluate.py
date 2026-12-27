@@ -190,6 +190,8 @@ MIN_QUOTE_WORDS = 3
 MIN_QUOTE_WORDS_CLOSING = 2
 WORDS_PER_SLIP = 7  # a quote may have one small difference per this many words
 MAX_SLIPS = 3
+MAX_STEPS = 50_000  # words compared to find one quote; a real one in a 20,000-character answer needs far fewer
+MAX_QUOTE_PARTS = 10  # "I built ... with Flask" has two
 
 
 def _is_fixed(key: str) -> bool:
@@ -206,28 +208,44 @@ def _near(a: str, b: str) -> bool:
     return a[i + 1:] == b[i + 1:] or a[i:] == b[i + 1:] or a[i + 1:] == b[i:]
 
 
-def _match_end(q: list, a: list, i: int, j: int, slips: int, last: str = ""):
+class _Steps:
+    """How much work one quote may still cost. Text that repeats itself could take minutes otherwise."""
+
+    def __init__(self):
+        self.left = MAX_STEPS
+
+
+def _match_end(q: list, a: list, i: int, j: int, slips: int, steps: _Steps, last: str = ""):
     """Index in a just after the quote, when q[i:] matches a[j:] in order with at most `slips` differences."""
-    while i < len(q) and j < len(a) and q[i] == a[j]:
-        i, j, last = i + 1, j + 1, ""
+    while i < len(q):
+        steps.left -= 1
+        if j >= len(a) or steps.left < 0:
+            break
+        if q[i] == a[j]:
+            i, j, last = i + 1, j + 1, ""
+            continue
+        if _is_fixed(q[i]) or _is_fixed(a[j]):
+            break
+        # "java script" and "JavaScript" are the same words
+        if i + 2 <= len(q) and q[i] + q[i + 1] == a[j]:
+            i, j, last = i + 2, j + 1, ""
+        elif j + 2 <= len(a) and q[i] == a[j] + a[j + 1]:
+            i, j, last = i + 1, j + 2, ""
+        else:
+            break
     if i == len(q):
         return j
-    if j < len(a) and not _is_fixed(q[i]) and not _is_fixed(a[j]):
-        # "java script" and "JavaScript" are the same words
-        for n, m in ((2, 1), (1, 2)):
-            if "".join(q[i:i + n]) == "".join(a[j:j + m]) and i + n <= len(q) and j + m <= len(a):
-                return _match_end(q, a, i + n, j + m, slips)
-    if not slips:
+    if not slips or steps.left < 0:
         return None
     end = None
     if j < len(a) and not _is_fixed(q[i]) and not _is_fixed(a[j]) and _near(q[i], a[j]):
-        end = _match_end(q, a, i + 1, j + 1, slips - 1)
+        end = _match_end(q, a, i + 1, j + 1, slips - 1, steps)
     # Leaving out a word right next to an added one would be a different word in its place.
-    if end is None and j < len(a) and last != "added" and not _is_fixed(a[j]):
-        end = _match_end(q, a, i, j + 1, slips - 1, "left out")
+    if end is None and 0 < i and j < len(a) and last != "added" and not _is_fixed(a[j]):
+        end = _match_end(q, a, i, j + 1, slips - 1, steps, "left out")
     # The first and last word of a quote have to be there, or a changed word could hide at the edge.
     if end is None and last != "left out" and 0 < i < len(q) - 1 and not _is_fixed(q[i]):
-        end = _match_end(q, a, i + 1, j, slips - 1, "added")
+        end = _match_end(q, a, i + 1, j, slips - 1, steps, "added")
     return end
 
 
@@ -246,15 +264,30 @@ def _plain(text: str) -> list:
     return kept
 
 
-def _find(quote: str, a: list, min_words: int, start: int = 0):
+def find_keys(q: list, a: list, start: int = 0):
+    """(first, last) index of exactly these words, next to each other, in a[start:], or None."""
+    text = "\n" + "\n".join(a[start:]) + "\n"
+    at = text.find("\n" + "\n".join(q) + "\n")
+    if at < 0 or not q:
+        return None
+    first = start + text.count("\n", 0, at)
+    return first, first + len(q) - 1
+
+
+def _find(quote: str, a: list, min_words: int, steps: _Steps, start: int = 0):
     """(first, last) index of the quote in the answer's words, or None."""
     q = [w.key for w in _plain(quote)]
     if len(q) < min(2, min_words, len(a)) or not q or len(words(quote)) < min(min_words, len(a)):
         return None
     keys = [w.key for w in a]
+    exact = find_keys(q, keys, start)
+    if exact:
+        return exact
     for slips in range(min(len(q) // WORDS_PER_SLIP, MAX_SLIPS) + 1):  # the closest match first
         for j in range(start, len(keys)):
-            end = _match_end(q, keys, 0, j, slips)
+            end = _match_end(q, keys, 0, j, slips, steps)
+            if steps.left < 0:
+                return None
             if end is not None and end > j:
                 return j, end - 1
     return None
@@ -267,12 +300,13 @@ def find_quote(quote: str, answer: str, min_words: int = MIN_QUOTE_WORDS) -> str
     in a number or a word like "not".
     """
     a = _plain(answer)
-    found = _find(quote, a, min_words)
+    steps = _Steps()
+    found = _find(quote, a, min_words, steps)
     parts = [p for p in re.split(r"\.{3,}|…", quote) if words(p)]
-    if not found and len(parts) > 1:  # "I built ... with Flask": show everything in between too
+    if not found and 1 < len(parts) <= MAX_QUOTE_PARTS:  # "I built ... with Flask": show everything in between too
         spots, start = [], 0
         for part in parts:
-            spot = _find(part, a, 2, start)
+            spot = _find(part, a, 2, steps, start)
             if not spot:
                 return ""
             spots.append(spot)
@@ -753,6 +787,14 @@ Return ONLY valid JSON:
     }
 
 
+SUMMARY_TEXT_MAX = 2000  # characters of each text; saved.py accepts the same
+
+
+def _check_summary(data: dict):
+    if not isinstance(data.get("headline"), str) or not data["headline"].strip():
+        raise ValueError("no headline")  # it could not be shown or stored
+
+
 def summarize_session(results: list, role: str, difficulty: str) -> dict:
     """Session-level coaching: top strengths, top things to work on, next step."""
     # "not_scored": the student did answer, but scoring failed. Neither answered nor skipped here.
@@ -816,14 +858,18 @@ Return ONLY valid JSON:
   "next_session": "one sentence: what to practise in the next session"
 }}
 "focus" must have exactly 2 items (or 1 if only one real problem)."""
-    data = _invoke_json(prompt)
+    data = _invoke_json(prompt, _check_summary)
     strengths = data.get("strengths")
+
+    def text(value) -> str:
+        return str(value or "").strip()[:SUMMARY_TEXT_MAX]
+
     return {
-        "headline": str(data.get("headline") or ""),
-        "strengths": [s for s in strengths if isinstance(s, str) and s.strip()][:2] if isinstance(strengths, list) else [],
+        "headline": text(data["headline"]),
+        "strengths": [text(s) for s in strengths if isinstance(s, str) and s.strip()][:2] if isinstance(strengths, list) else [],
         "focus": [
-            {"area": str(f.get("area") or ""), "why": str(f.get("why") or ""), "how": str(f.get("how") or "")}
+            {"area": text(f.get("area")), "why": text(f.get("why")), "how": text(f.get("how"))}
             for f in dicts(data.get("focus"))
         ][:2],
-        "next_session": str(data.get("next_session") or ""),
+        "next_session": text(data.get("next_session")),
     }
