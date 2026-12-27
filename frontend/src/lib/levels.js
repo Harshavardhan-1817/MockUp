@@ -6,7 +6,8 @@ export function levelFor(score) {
   return { label: 'Needs practice', chip: 'chip-low', color: 'var(--red)', next: 'Reach 4 by answering every question with one real example from a project.' }
 }
 
-export const TYPE_LABELS = { intro: 'Introduction', behavioral: 'Behavioral', technical: 'Technical', closing: 'Closing', mixed: 'Mixed' }
+export const TYPE_LABELS = { intro: 'Introduction', behavioral: 'Behavioral', technical: 'Technical', closing: 'Closing', company: 'Company', mixed: 'Mixed' }
+export const SUPPORT_NAMES = { practice: 'Practice mode', interview: 'Interview mode' }
 export const LEVEL_NAMES = { fresher: 'Fresher', mid: 'Mid-level', senior: 'Senior' }
 
 /** Average of scored results only; null when nothing could be scored. Blank answers count as 0. */

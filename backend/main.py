@@ -1,5 +1,6 @@
 import logging
 import re
+import traceback
 from typing import Annotated, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -12,13 +13,15 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator
 from app.auth import User, current_user
 from app.database import user_db
 from app.evaluate import evaluate_answer, summarize_session
+from app.followup import follow_up
 from app.llm_json import AIError
 from app.questions import generate_interview
+from app.resume import MAX_PDF_BYTES, RESUME_MAX, ReaderBusy, UnreadableResume, read_resume, reading_turn
 from app.transcribe import MAX_AUDIO_BYTES, UnreadableAudio, audio_extension, transcribe
 
 log = logging.getLogger("mockup.api")
 
-VERSION = "3.0"
+VERSION = "3.1"
 app = FastAPI(title="MockUp API", version=VERSION)
 
 SignedIn = Annotated[User, Depends(current_user)]
@@ -28,12 +31,14 @@ SignedIn = Annotated[User, Depends(current_user)]
 # ---------------------------------------------------------------------------
 JD_MAX = 20_000
 ANSWER_MAX = 20_000  # about 2 hours of speech
+COMPANY_NAME_MAX = 80
+ABOUT_MAX = 20_000
 MAX_QUESTIONS = 20  # upper limit for lists sent back to us; an interview has at most 10
 
 JobDescription = Annotated[str, StringConstraints(max_length=JD_MAX)]
 InterviewType = Literal["technical", "behavioral", "mixed"]
 Difficulty = Literal["fresher", "mid", "senior"]
-QuestionType = Literal["intro", "technical", "behavioral", "closing"]
+QuestionType = Literal["intro", "technical", "behavioral", "closing", "company"]
 
 # What a student sees when a field is missing or not allowed.
 FIELD_HELP = {
@@ -42,6 +47,11 @@ FIELD_HELP = {
     "count": "Please choose between 3 and 10 questions.",
     "interview_type": "Please choose a technical, behavioral or mixed interview.",
     "difficulty": "Please choose a level: fresher, mid or senior.",
+    "resume": f"This resume is too long. Please keep it under {RESUME_MAX:,} characters.",
+    "company_name": f"Please keep the company's name under {COMPANY_NAME_MAX} characters.",
+    "company_about": f"Please add the company's name, and keep the text of its About page under {ABOUT_MAX:,} characters.",
+    "follow_up": f"Your follow-up answer is too long. Please keep it under {ANSWER_MAX:,} characters.",
+    "file": "No file was received. Please choose your resume again, or paste its text.",
     "audio": "No recording was received. Please record your answer again.",
 }
 
@@ -51,6 +61,31 @@ class QuestionRequest(BaseModel):
     interview_type: InterviewType
     difficulty: Difficulty
     count: int = Field(5, ge=3, le=10)
+    resume: Optional[str] = Field(None, max_length=RESUME_MAX)
+    company_name: Optional[str] = Field(None, max_length=COMPANY_NAME_MAX)
+    company_about: Optional[str] = Field(None, max_length=ABOUT_MAX)
+
+    @field_validator("company_about")
+    @classmethod
+    def about_needs_a_name(cls, about, info):
+        if (about or "").strip() and not (info.data.get("company_name") or "").strip():
+            raise ValueError("company_about without company_name")
+        return about
+
+
+class FollowUpAnswer(BaseModel):
+    question: str = Field("", max_length=2000)
+    answer: str = Field("", max_length=ANSWER_MAX)
+
+
+class FollowUpRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field("", max_length=ANSWER_MAX)
+    question_type: QuestionType
+    difficulty: Difficulty = "fresher"
+    skill: str = Field("", max_length=200)
+    what_to_look_for: str = Field("", max_length=2000)
+    ideal_points: List[str] = Field([], max_length=20)
 
 
 class EvaluateRequest(BaseModel):
@@ -65,6 +100,9 @@ class EvaluateRequest(BaseModel):
     ideal_points: List[str] = Field([], max_length=20)
     answer_duration: Optional[float] = Field(None, ge=0)
     typed: bool = False
+    follow_up: Optional[FollowUpAnswer] = None
+    company_name: Optional[str] = Field(None, max_length=COMPANY_NAME_MAX)
+    company_about: Optional[str] = Field(None, max_length=ABOUT_MAX)
 
 
 class SummaryRequest(BaseModel):
@@ -123,12 +161,15 @@ async def guard(request: Request, call_next):
     """Refuse huge uploads before reading them, and never let a crash out as raw text.
     A crash handled here (instead of by FastAPI) still gets the CORS headers below."""
     size = request.headers.get("content-length", "")
-    if size.isdigit() and int(size) > MAX_AUDIO_BYTES + 1024 * 1024:  # room for the form around the audio
-        return error(413, TOO_LARGE)
+    limit, too_large = (MAX_PDF_BYTES, PDF_TOO_LARGE) if request.url.path == "/resume/read" else (MAX_AUDIO_BYTES, TOO_LARGE)
+    if size.isdigit() and int(size) > limit + 1024 * 1024:  # room for the form around the file
+        return error(413, too_large)
     try:
         return await call_next(request)
-    except Exception:
-        log.exception("Unexpected error in %s %s", request.method, request.url.path)
+    except Exception as e:
+        # Without the error's own text, which can hold what the student wrote.
+        log.error("Unexpected error in %s %s: %s\n%s", request.method, request.url.path, type(e).__name__,
+                  "".join(traceback.format_tb(e.__traceback__)))
         return error(500, "Something went wrong on our side. Please try again.")
 
 
@@ -143,10 +184,12 @@ app.add_middleware(
 )
 
 TOO_LARGE = "This recording is too large (20 MB at most). Please record a shorter answer."
+PDF_TOO_LARGE = "This file is too large (5 MB at most). Please copy the text of your resume and paste it instead."
 
 
 def database_error(e: Exception, action: str) -> HTTPException:
-    log.error("Database error, could not %s: %s: %r", action, type(e).__name__, e)
+    # Not the error's own text: a refused row is quoted in it, answers included.
+    log.error("Database error, could not %s: %s, code %s", action, type(e).__name__, getattr(e, "code", None))
     if getattr(e, "code", None) in ("PGRST301", "PGRST303"):  # token expired since we checked it
         return HTTPException(401, "Your login expired. Please log in again.")
     return HTTPException(503, f"We couldn't {action} right now. Please try again in a moment.", {"Retry-After": "10"})
@@ -162,7 +205,8 @@ def root():
 
 @app.post("/questions/generate")
 def questions(req: QuestionRequest, user: SignedIn):
-    plan = generate_interview(req.job_description, req.interview_type, req.difficulty, req.count)
+    plan = generate_interview(req.job_description, req.interview_type, req.difficulty, req.count,
+                              resume=req.resume or "", company_name=req.company_name or "")
     return {
         "questions": plan["questions"],
         "role_name": plan["role"],
@@ -173,6 +217,25 @@ def questions(req: QuestionRequest, user: SignedIn):
             "responsibilities": plan["responsibilities"],
         },
     }
+
+
+@app.post("/resume/read")
+def resume_text(user: SignedIn, file: UploadFile = File(...)):
+    if file.size > MAX_PDF_BYTES:
+        raise HTTPException(413, PDF_TOO_LARGE)
+    try:
+        with reading_turn():
+            return read_resume(file.file.read())
+    except UnreadableResume as e:
+        raise HTTPException(422, str(e))
+    except ReaderBusy:
+        raise HTTPException(503, "We can't read files right now. Please try again in a moment, or paste the text of your resume.",
+                            {"Retry-After": "10"})
+
+
+@app.post("/follow-up")
+def ask_follow_up(req: FollowUpRequest, user: SignedIn):
+    return {"follow_up": follow_up(**req.model_dump())}
 
 
 @app.post("/transcribe")
@@ -207,6 +270,9 @@ def evaluate(req: EvaluateRequest, user: SignedIn):
         ideal_points=req.ideal_points,
         answer_duration=None if req.answer_duration is None else round(req.answer_duration),
         typed=req.typed,
+        follow_up=req.follow_up.model_dump() if req.follow_up else None,
+        company_name=req.company_name or "",
+        company_about=req.company_about or "",
     )
 
 
@@ -224,7 +290,7 @@ def saved_interview_id(db, user_id: str, wanted: str) -> Optional[str]:
         # 42..., 22... and PGRST1...: this column cannot be searched. Saving twice is better than not at all.
         if not str(e.code).startswith(("42", "22", "PGRST1")):
             raise
-        log.warning("Could not look for an earlier save: %r", e)
+        log.warning("Could not look for an earlier save: code %s", e.code)
         return None
     return str(found[0]["id"]) if found else None
 

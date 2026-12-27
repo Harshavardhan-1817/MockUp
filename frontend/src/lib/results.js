@@ -1,10 +1,54 @@
 // Reads saved interviews safely. Rows saved by older versions miss fields.
-import { averageScore } from './levels'
+import { averageScore, SUPPORT_NAMES } from './levels'
 
 const BLANK = ['', 'no answer provided', 'no answer', 'skip', 'skipped', 'pass']
 const list = (v) => (Array.isArray(v) ? v.filter(Boolean) : [])
 const text = (v) => (typeof v === 'string' ? v.trim() : '')
 const number = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
+
+const SOURCES = ['jd', 'resume', 'company', 'general']
+
+/** {question, answer}, or null when no follow-up was asked. A blank answer means it was skipped. */
+function readFollowUp(f) {
+  const question = text(f?.question)
+  return question ? { question, answer: text(f.answer) } : null
+}
+
+/** Only what can be shown with proof: without words from both sides there is no match and no difference. */
+function readCompanyCheck(items) {
+  return list(items)
+    .map(i => ({ quote: text(i.quote), page_quote: text(i.page_quote), verdict: i.verdict }))
+    .filter(i => i.quote && (i.verdict === 'not_on_page' || (['matches', 'differs'].includes(i.verdict) && i.page_quote)))
+    .map(i => (i.verdict === 'not_on_page' ? { ...i, page_quote: '' } : i))
+}
+
+function readSummary(s) {
+  if (!s || typeof s !== 'object') return null
+  const summary = {
+    headline: text(s.headline),
+    strengths: list(s.strengths).map(text).filter(Boolean),
+    focus: list(s.focus).map(f => ({ area: text(f.area), why: text(f.why), how: text(f.how) })).filter(f => f.area),
+    next_session: text(s.next_session),
+  }
+  return summary.headline || summary.strengths.length || summary.focus.length ? summary : null
+}
+
+/** What belongs to the whole interview. It is stored in the first result, see docs/API.md. */
+export function readSession(interview) {
+  const s = list(interview?.results)[0]?.session
+  return {
+    summary: readSummary(s?.summary),
+    must_have_skills: list(s?.must_have_skills).map(text).filter(Boolean),
+    support: Object.hasOwn(SUPPORT_NAMES, s?.support) ? s.support : '',
+    company_name: text(s?.company_name),
+  }
+}
+
+/** Everything needed to set up the same kind of interview again. */
+export function prefillFrom(interview) {
+  const { support, company_name } = readSession(interview)
+  return { jd: text(interview?.job_description), type: interview?.interview_type, difficulty: interview?.difficulty, role_name: text(interview?.role_name), support, company_name }
+}
 
 export function readResult(raw, question) {
   const r = raw && typeof raw === 'object' ? raw : {}
@@ -24,6 +68,13 @@ export function readResult(raw, question) {
     question: text(r.question) || text(q.question),
     question_type: r.question_type || q.type || '',
     skill: text(r.skill || q.skill),
+    source: [r.source, q.source].find(s => SOURCES.includes(s)) || '',
+    follow_up: readFollowUp(r.follow_up),
+    hints_used: Math.min(3, Math.max(0, Math.floor(number(r.hints_used) ?? 0))),
+    company_check: readCompanyCheck(r.company_check),
+    where_you_are: text(r.where_you_are),
+    next_step: text(r.next_step),
+    improved_answer: text(r.improved_answer),
     rubric: list(r.rubric).filter(i => i.label),
     strengths: list(r.strengths).map(s => (typeof s === 'string' ? { quote: '', why: s } : s)),
     fixes: (list(r.fixes).length ? list(r.fixes) : list(r.improvements)).map(f => (typeof f === 'string' ? { quote: '', issue: f, fix: '' } : f)),

@@ -74,6 +74,16 @@ def test_unusable_replies_are_tried_again_then_become_503(bad):
     assert e.value.status == 503 and len(llm.prompts) == 3
 
 
+def test_logs_hold_no_student_text(caplog):
+    caplog.set_level("DEBUG")
+    refused = groq.BadRequestError("Error code: 400 - {'failed_generation': 'SECRET resume line'}",
+                                   response=httpx.Response(400, request=REQUEST), body=None)
+    with pytest.raises(AIError):
+        invoke_json(ScriptedLLM(refused, '{"quote": "SECRET answer'), "SECRET prompt", attempts=2, label="Evaluation")
+    assert "SECRET" not in caplog.text
+    assert "Evaluation attempt 1 failed: BadRequestError, status 400" in caplog.text and "reply 24 characters" in caplog.text
+
+
 @pytest.mark.parametrize("app_llm", REAL_LLMS)
 def test_the_groq_library_does_not_retry_on_its_own(app_llm):
     """The app's own settings, against a server that always says 429: exactly one request."""
@@ -304,6 +314,13 @@ def test_summary_accepts_incomplete_results(monkeypatch):
     monkeypatch.setattr(evaluate, "llm", llm)
     assert evaluate.summarize_session(odd, "Dev", "fresher")["headline"] == "H"
     assert "[('Result', 2)]" in llm.prompts[0]
+
+
+@pytest.mark.parametrize("wrong", [3, True, "You explained well", None, {"a": 1}, [3, None, {"a": 1}]])
+def test_summary_with_a_wrong_shape(monkeypatch, wrong):
+    monkeypatch.setattr(evaluate, "llm", ScriptedLLM({"headline": "h", "strengths": wrong, "focus": {"area": "Result"}}))
+    summary = evaluate.summarize_session([{"status": "answered"}], "Dev", "fresher")
+    assert summary["strengths"] == [] and summary["focus"] == [{"area": "Result", "why": "", "how": ""}]
 
 
 def test_summary_without_any_scored_answer(monkeypatch):

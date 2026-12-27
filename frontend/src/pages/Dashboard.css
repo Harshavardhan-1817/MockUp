@@ -38,7 +38,7 @@
 .db-list li + li { border-top: 1px solid var(--rule); }
 .db-role a { font-weight: 650; font-size: 1.06rem; color: var(--ink); text-decoration-color: var(--rule-strong); text-underline-offset: 4px; overflow-wrap: anywhere; }
 .db-role a:hover { color: var(--pen); }
-.db-role p { color: var(--ink-2); font-size: .94rem; margin-top: 2px; }
+.db-role p { overflow-wrap: anywhere; color: var(--ink-2); font-size: .94rem; margin-top: 2px; }
 .db-score { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
 .db-score .chip { white-space: nowrap; }
 .db-score b { font-family: var(--display); font-size: 1.3rem; }

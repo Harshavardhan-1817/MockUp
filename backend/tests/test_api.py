@@ -16,7 +16,7 @@ def post_audio(client, data=b"sound", content_type="audio/webm;codecs=opus", nam
 
 
 def test_root_is_public(anonymous):
-    assert anonymous.get("/").json() == {"status": "MockUp API is live", "version": "3.0"}
+    assert anonymous.get("/").json() == {"status": "MockUp API is live", "version": "3.1"}
 
 
 @pytest.mark.parametrize("method,url,kwargs", [
@@ -121,14 +121,17 @@ def test_summary_of_incomplete_results(client):
     assert client.post("/evaluate/summary", json={"results": [odd]}).status_code == 200
 
 
-def test_a_crash_is_hidden_and_keeps_cors_headers(client, monkeypatch):
+def test_a_crash_is_hidden_and_keeps_cors_headers(client, monkeypatch, caplog):
+    written = "SEC" + "RET"  # the log shows lines of code, so not in one piece here
+
     def crash(*_, **__):
-        raise RuntimeError("SECRET")
+        raise RuntimeError(written)
 
     monkeypatch.setattr("main.evaluate_answer", crash)
     res = client.post("/evaluate", json=EVALUATE, headers={"Origin": "http://localhost:5173"})
     assert res.status_code == 500 and "SECRET" not in res.text
     assert res.headers["access-control-allow-origin"] == "*"
+    assert "RuntimeError" in caplog.text and "in crash" in caplog.text and "SECRET" not in caplog.text  # where, not what
 
 
 # --- transcribe --------------------------------------------------------------
@@ -247,7 +250,7 @@ def test_unknown_interview(client):
 
 
 @pytest.mark.parametrize("code,status", [("22P02", 404), ("PGRST301", 401), ("57014", 503)])
-def test_database_errors(client, monkeypatch, code, status):
+def test_database_errors(client, monkeypatch, caplog, code, status):
     from postgrest.exceptions import APIError
 
     def broken(token):
@@ -255,7 +258,7 @@ def test_database_errors(client, monkeypatch, code, status):
 
     monkeypatch.setattr("main.user_db", broken)
     res = client.get("/interview/1")
-    assert res.status_code == status and "SECRET" not in res.text
+    assert res.status_code == status and "SECRET" not in res.text + caplog.text
 
 
 @pytest.mark.parametrize("name,method,url", [("save", "post", "/interview/save"), ("history", "get", "/interview/history/u1")])

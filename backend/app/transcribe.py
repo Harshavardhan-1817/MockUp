@@ -135,10 +135,10 @@ def transcribe(audio: bytes, extension: str, terms: str = "") -> dict:
             prompt=prompt,
         )
     except groq.BadRequestError as e:
-        log.warning("Groq rejected a recording (%s, %d bytes): %s", extension, len(audio), e)
+        log.warning("Groq rejected a recording (%s, %d bytes)", extension, len(audio))
         raise UnreadableAudio() from e
     except Exception as e:
-        log.warning("Transcription failed: %s: %s", type(e).__name__, e)
+        log.warning("Transcription failed: %s, status %s", type(e).__name__, getattr(e, "status_code", None))
         raise to_ai_error(e) from e
     return {
         "text": clean_transcript(result, prompt),
