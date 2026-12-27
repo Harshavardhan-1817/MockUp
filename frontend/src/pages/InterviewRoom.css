@@ -64,6 +64,12 @@
 .rm-hints ul { padding-left: 18px; }
 .rm-hint-count { font-weight: 450; font-size: .86rem; }
 
+/* a redo: what to change since the last attempt */
+.rm-last { display: grid; gap: 6px; max-width: 66ch; margin: 0 0 14px; padding: 12px 16px; border: 1px solid var(--room-line); border-radius: var(--r); background: var(--room-2); overflow-wrap: anywhere; }
+.rm-last b { margin-right: 8px; }
+.rm-last ul { display: grid; gap: 4px; padding-left: 18px; }
+.rm-last strong { font-weight: 600; }
+
 /* a follow-up starts from the student's own words, torn from the sheet and underlined in red */
 .rm-said { position: relative; width: fit-content; max-width: 62ch; margin: 12px 0 14px; padding: 10px 18px 12px 46px; background: var(--sheet); color: var(--pen); border-radius: 6px; font-size: 1.06rem; line-height: 1.75; overflow-wrap: anywhere; }
 .rm-said::before { content: ''; position: absolute; left: 34px; top: 0; bottom: 0; width: 1.5px; background: var(--margin-line); }
@@ -106,6 +112,7 @@
 .rm-dock .rm-primary { min-height: 54px; padding: 14px 28px; font-size: 1.08rem; }
 .rm-dock .rm-quiet { margin-left: auto; }
 .rm-dock-time { display: none; } /* phones only: the sheet with the clock can be below the buttons */
+.rm-ask:has(.rm-last) ~ .rm-dock .rm-dock-time { display: inline; font-weight: 500; font-variant-numeric: tabular-nums; }
 .rm-wait { display: flex; align-items: center; gap: 12px; min-height: 54px; color: var(--room-dim); }
 
 .rm-free { flex-basis: 100%; }
@@ -193,7 +200,12 @@
   .rm-ask.is-compact:not(.is-open) .rm-said span { display: inline; font-size: inherit; font-weight: inherit; color: inherit; }
   .rm-ask.is-compact:not(.is-open) .rm-said q { padding: 0; background: none; }
   .rm-ask.is-compact:not(.is-open) .rm-hints { max-height: 20vh; overflow-y: auto; }
-  .rm-ask.is-writing:not(.is-open) .rm-hints { display: none; }
+  .rm-ask.is-writing:not(.is-open) :is(.rm-hints, .rm-last) { display: none; }
+  .rm-last { padding: 10px 12px; font-size: .95rem; }
+  .rm-ask.is-compact .rm-last { margin: 10px 0; }
+  .rm-ask.is-compact:not(.is-open) .rm-last { max-height: 24vh; overflow-y: auto; }
+  .rm-ask.is-compact:not(.is-open, .is-writing):has(.rm-last) h1 { max-height: 21vh; }
+  .rm-ask.is-compact:not(.is-open):has(.rm-hints li) .rm-last { max-height: 15vh; }
   .rm-more { display: block; min-height: 44px; margin: -11px 0; padding: 0 4px; border: 0; background: none; color: var(--rm-link); font-size: .92rem; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
   .rm-ask.is-writing .rm-more { position: absolute; top: 0; right: 0; }
   .rm-answer.is-compact { flex: 1; margin-top: 12px; }

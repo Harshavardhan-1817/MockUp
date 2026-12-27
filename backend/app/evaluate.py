@@ -249,7 +249,7 @@ def _plain(text: str) -> list:
 def _find(quote: str, a: list, min_words: int, start: int = 0):
     """(first, last) index of the quote in the answer's words, or None."""
     q = [w.key for w in _plain(quote)]
-    if len(q) < min(2, len(a)) or not q or len(words(quote)) < min(min_words, len(a)):
+    if len(q) < min(2, min_words, len(a)) or not q or len(words(quote)) < min(min_words, len(a)):
         return None
     keys = [w.key for w in a]
     for slips in range(min(len(q) // WORDS_PER_SLIP, MAX_SLIPS) + 1):  # the closest match first
@@ -283,7 +283,7 @@ def find_quote(quote: str, answer: str, min_words: int = MIN_QUOTE_WORDS) -> str
     first, last = found
     # Quoting "fixed the bug" out of "I don't think we ever fixed the bug" would be false: show the "not" too.
     for i in range(first - 1, max(first - 1 - NEGATION_REACH, -1), -1):
-        if a[i].key in CLAUSE_BREAKS or re.search(r"[.!?;,]", answer[a[i].end:a[i + 1].start]):
+        if a[i].key in CLAUSE_BREAKS or re.search(r"[.!?;,।]", answer[a[i].end:a[i + 1].start]):
             break
         if a[i].key in NEGATIONS:
             first = i

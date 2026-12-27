@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
 import { LEVEL_NAMES, TYPE_LABELS } from '../lib/levels'
-import { clearSession, getPref, loadSession, setPref } from '../lib/session'
+import { clearSession, describeUnfinished, getPref, hasProgress, loadSession, setPref } from '../lib/session'
 import { MAX_CHARS, countWords, limitNote } from '../lib/limits'
 import { loadResume, watchResume } from '../lib/resume'
 import { own, owned } from '../lib/owned'
@@ -71,7 +71,10 @@ function noticeFor({ questions, tailored }, sent) {
 export default function InterviewSetup({ user }) {
   const navigate = useNavigate()
   const prefill = owned(user, useLocation().state)?.prefill
-  const [unfinished] = useState(() => loadSession(user.id))
+  const [unfinished] = useState(() => {
+    const session = loadSession(user.id)
+    return session?.redo && !hasProgress(session) ? null : session // a redo that was only opened is no loss
+  })
   const [startNew, setStartNew] = useState(false)
 
   const [jd, setJd] = useState((prefill?.jd || '').slice(0, MAX_CHARS))
@@ -289,6 +292,21 @@ export default function InterviewSetup({ user }) {
 function Unfinished({ session, onResume, onStartNew }) {
   const total = session.questions.length
   const answered = session.currentQ
+  if (session.redo) {
+    const { title, detail } = describeUnfinished(session)
+    return (
+      <section className="sheet su-unfinished">
+        <h1>{title}</h1>
+        {session.role_name && <p className="su-role">{session.role_name}</p>}
+        <p>{detail}</p>
+        <div className="su-row">
+          <button className="btn btn-primary btn-lg" onClick={onResume}>{answered >= total ? 'Finish it' : 'Resume'}</button>
+          <button className="btn btn-outline btn-lg" onClick={onStartNew}>Start new</button>
+        </div>
+        <p className="hint">Starting a new interview replaces this redo. Your saved interview stays as it is.</p>
+      </section>
+    )
+  }
   return (
     <section className="sheet su-unfinished">
       <h1>You have an unfinished interview</h1>

@@ -73,7 +73,7 @@ async function open(browser, api) {
   page.on('pageerror', e => errors.push(e.message))
   const button = (name) => page.getByRole('button', { name })
   const question = (n) => page.getByText(new RegExp(`Question ${n} of \\d`)).waitFor()
-  return {
+  const s = {
     context, page, errors, button, question, api,
     mode: (body) => setMode(api, body),
     history: (uid) => readHistory(api, uid),
@@ -112,7 +112,25 @@ async function open(browser, api) {
       await page.getByRole('heading', { name: 'Your marked answers' }).waitFor()
     },
     scores: () => page.locator('.sc-grid b').allTextContents(),
+    // Opens u1's newest saved interview and presses "Redo this answer" of question n.
+    redo: async (n) => {
+      const row = (await readHistory(api, 'u1'))[0]
+      await page.goto(`${WEB}/scorecard/${row.id}`)
+      await s.scorecard()
+      await s.redoButton(n).click()
+      return row
+    },
+    redoButton: (n) => page.locator(`#question-${n}`).getByRole('button', { name: 'Redo this answer' }),
+    inRedo: () => page.locator('.rm-meta', { hasText: 'Redo' }).waitFor(),
+    typeRedo: async (text = ANSWER) => {
+      await s.inRedo()
+      await button('Type instead').click()
+      await page.fill('textarea', text)
+      await button('Submit answer').click()
+    },
+    stored: () => page.evaluate(() => JSON.parse(localStorage.getItem('mockup:interview:u1'))),
   }
+  return s
 }
 const mean = (scores) => (Math.round((scores.reduce((a, b) => a + Number(b), 0) / scores.length) * 10) / 10).toFixed(1)
 
@@ -628,6 +646,204 @@ const journeys = {
     for (const n of [1, 2, 3]) await s.type(n, 'I know that Zoho makes business software and it was founded in 1996 I think.')
     await s.scorecard()
     await page.getByText('A retry can’t check your facts').waitFor()
+  },
+  'redo by typing, then by voice: stored beside the first answer': async (s) => {
+    const { page } = s
+    await s.mode({ follow_up: 'always' })
+    let extras = 0
+    page.on('request', r => { if (/\/(follow-up|evaluate\/summary)$/.test(r.url()) && r.method() === 'POST') extras++ })
+    const before = await s.redo(3) // this one was skipped the first time
+    await s.inRedo()
+    assert.equal(await page.getByText(/Question \d of/).count(), 0)
+    await page.locator('.rm-last', { hasText: '0.0 out of 10' }).waitFor()
+    await s.typeRedo()
+    await s.scorecard()
+    await page.waitForFunction(() => document.activeElement?.id === 'question-3')
+    await s.redoButton(3).click()
+    await s.inRedo()
+    await s.button('Start answering').click()
+    await s.button('Done answering').waitFor()
+    assert.ok(await page.locator('.rm-last').isVisible(), 'readable while speaking')
+    await page.waitForTimeout(1200)
+    await s.button('Done answering').click()
+    await s.scorecard()
+    const rows = await s.history('u1')
+    const after = rows.find(r => r.id === before.id)
+    assert.equal(after.results[2].redos.length, 2)
+    assert.equal(after.results[2].redos[0].answer, ANSWER)
+    assert.equal(after.results[2].redos[1].delivery.typed, false)
+    assert.deepEqual({ ...after.results[2], redos: 0 }, { ...before.results[2], redos: 0 }, 'the first answer is as it was')
+    assert.equal(after.overall_score, before.overall_score)
+    assert.equal(rows.length, 3, 'no interview of its own')
+    assert.equal(extras, 0, 'no follow-up and no summary')
+    assert.equal(await s.stored(), null)
+  },
+  'refresh in a redo keeps it a redo; a broken one is never saved': async (s) => {
+    const { page } = s
+    const { id } = await s.redo(1)
+    await s.inRedo()
+    await s.button('Type instead').click()
+    await page.fill('textarea', 'Half a new answer')
+    await page.reload()
+    await s.inRedo()
+    assert.equal(await page.locator('textarea').inputValue(), 'Half a new answer')
+    await page.locator('.rm-last').waitFor({ state: 'attached' })
+    await page.getByRole('link', { name: 'Leave' }).click() // the draft stays
+    await page.waitForURL(`**/scorecard/${id}`)
+    assert.equal((await s.stored()).draft, 'Half a new answer')
+    await page.goto(`${WEB}/interview`)
+    await s.button('Cancel redo').click()
+    await s.button('Keep my answer').click()
+    await s.button('Cancel redo').click()
+    await s.button('Delete and go back').click()
+    await page.waitForURL(`**/scorecard/${id}`)
+    assert.equal(await s.stored(), null)
+    // Only opened, then left: nothing to continue.
+    await s.redo(1)
+    await s.inRedo()
+    await page.getByRole('link', { name: 'Leave' }).click()
+    await page.waitForURL(`**/scorecard/${id}`)
+    assert.equal(await s.stored(), null)
+    let saves = 0
+    page.on('request', r => { if (/\/(save|redo)$/.test(r.url()) && r.method() === 'POST') saves++ })
+    await s.redo(1)
+    await s.inRedo()
+    await page.goto(`${WEB}/favicon.svg`) // the app must not be running, or it can save over this
+    await page.evaluate(() => {
+      const raw = JSON.parse(localStorage.getItem('mockup:interview:u1'))
+      const answer = { index: 0, text: 'My answer', state: 'scored', result: { final_score: 5, status: 'answered' } }
+      localStorage.setItem('mockup:interview:u1', JSON.stringify({ ...raw, answers: [answer], redo: { ...raw.redo, interview_id: null } }))
+    })
+    await page.goto(`${WEB}/interview`)
+    await page.getByText('No interview is open').waitFor()
+    assert.equal(saves, 0)
+    assert.equal((await s.history('u1')).length, 3)
+  },
+  'redo: failed save and lost reply store it once': async (s) => {
+    const { page } = s
+    await s.mode({ fail: { redo: 1 } })
+    const { id } = await s.redo(1)
+    await s.typeRedo()
+    const retry = s.button('Try saving again')
+    await retry.waitFor()
+    await s.button('View it anyway').click()
+    await s.scorecard()
+    assert.ok((await s.stored()).redo, 'it can still be saved later')
+    await s.context.route('**/interview/*/redo', async (r) => { // stored, but the browser never hears it
+      if (r.request().method() !== 'POST') return r.fallback()
+      await r.fetch({ url: r.request().url().replace(API, s.api) })
+      return r.abort()
+    })
+    await page.goto(`${WEB}/interview`) // tries by itself
+    await retry.waitFor()
+    await page.reload()
+    await retry.waitFor()
+    await s.context.unroute('**/interview/*/redo')
+    await retry.dblclick()
+    await page.waitForURL(`**/scorecard/${id}`)
+    await s.scorecard()
+    assert.equal((await s.history('u1'))[0].results[0].redos.length, 1)
+    assert.equal(await s.stored(), null)
+  },
+  'redo that could not be scored is not stored': async (s) => {
+    const { page } = s
+    await s.mode({ fail: { evaluate: { times: 1, status: 429, retry_after: 3600 } } })
+    const { id } = await s.redo(1)
+    await s.typeRedo()
+    await page.getByText("We couldn't score your answer").waitFor()
+    await page.getByRole('link', { name: 'Back to the scorecard' }).click()
+    await page.waitForURL(`**/scorecard/${id}`)
+    assert.equal((await s.stored()).answers[0].text, ANSWER)
+    assert.equal((await s.history('u1'))[0].results[0].redos, undefined)
+    await page.goto(`${WEB}/interview`)
+    await s.button('Try again').first().click()
+    await s.scorecard()
+    assert.equal((await s.history('u1'))[0].results[0].redos.length, 1)
+  },
+  'a fourth redo is refused, but the result is shown': async (s) => {
+    const { page } = s
+    const { id, results } = await s.redo(1)
+    await s.inRedo()
+    for (const client_id of ['a', 'b', 'c']) { // three from another device meanwhile
+      await fetch(`${s.api}/interview/${id}/redo`, {
+        method: 'POST', headers: { 'content-type': 'application/json', Authorization: 'Bearer test-token-u1' },
+        body: JSON.stringify({ index: 0, client_id, result: results[0] }),
+      })
+    }
+    assert.equal((await s.history('u1'))[0].results[0].redos.length, 3)
+    await s.typeRedo()
+    await page.getByText("We couldn't store this redo").waitFor()
+    assert.equal(await s.button('Try saving again').count(), 0)
+    await s.button('View it anyway').click()
+    await s.scorecard()
+    assert.equal(await s.stored(), null)
+    assert.equal((await s.history('u1'))[0].results[0].redos.length, 3)
+  },
+  'redo without the update rule: shown, and said not to be stored': async (s) => {
+    await s.mode({ updates: false })
+    const { id } = await s.redo(1)
+    await s.typeRedo()
+    await s.page.waitForURL(`**/scorecard/${id}`)
+    await s.page.locator('#question-1').getByText('couldn’t be stored').waitFor()
+    assert.equal((await s.history('u1'))[0].results[0].redos, undefined)
+    assert.equal(await s.stored(), null)
+  },
+  'redo with a backend from before redos': async (s) => {
+    await s.mode({ old: '3.1' })
+    const { id } = await s.redo(1)
+    await s.typeRedo()
+    await s.page.waitForURL(`**/scorecard/${id}`)
+    await s.page.locator('#question-1').getByText('couldn’t be stored').waitFor()
+    assert.equal(await s.stored(), null)
+  },
+  'an unfinished interview is not lost to a redo, nor the reverse': async (s) => {
+    const { page } = s
+    await s.setup() // not answered yet, but prepared
+    await s.question(1)
+    const { id } = await s.redo(1)
+    await page.getByText('You have an unfinished interview').waitFor()
+    await page.getByRole('link', { name: 'Back to the scorecard' }).click()
+    await page.waitForURL(`**/scorecard/${id}`)
+    await s.redoButton(2).click()
+    await s.button('Resume it').click()
+    await s.type(1)
+    await s.question(2)
+    await s.redo(1)
+    await page.getByText('1 of 3 questions answered').waitFor()
+    await s.button('Delete it and redo').click()
+    await s.inRedo()
+    await s.button('Type instead').click()
+    await page.fill('textarea', 'A started redo')
+    await page.goto(`${WEB}/setup`)
+    await page.getByText('You have an unfinished redo').waitFor()
+    await s.redo(2)
+    await page.getByText('You have an unfinished redo').waitFor()
+    await s.button('Resume it').click()
+    await s.inRedo()
+    assert.equal(await page.locator('textarea').inputValue(), 'A started redo')
+    assert.equal((await s.stored()).redo.index, 0)
+  },
+  'users switch while a redo is marked and stored': async (s) => {
+    const { page } = s
+    for (const name of ['evaluate', 'redo']) {
+      await s.mode({ delay: { evaluate: 0, redo: 0, [name]: 4 } })
+      const { id } = await s.redo(1)
+      await s.typeRedo()
+      await page.getByText(name === 'redo' ? 'Storing it with your interview.' : 'Marking your answer').waitFor()
+      await page.getByRole('link', { name: 'MockUp home' }).click()
+      await s.signInAsU2()
+      await page.waitForTimeout(4500)
+      assert.equal((await s.history('u2')).length, 0)
+      await page.goto(`${WEB}/interview`)
+      await page.getByText('No interview is open').waitFor()
+      await page.evaluate(([key, value]) => localStorage.setItem(key, value), [TOKEN_KEY, JSON.stringify(login('u1', 'asha@example.com'))])
+      const count = () => s.history('u1').then(rows => (rows.find(r => r.id === id).results[0].redos || []).length)
+      if (name === 'redo') { assert.equal(await count(), 2, 'sent before the switch, so it is stored'); continue }
+      assert.equal(await count(), 0)
+      await page.goto(`${WEB}/interview`) // u1 finds the answer again
+      await s.scorecard()
+      assert.equal(await count(), 1)
+    }
   },
   'login expired in the room: signing in again removes the resume, not the answers': async (s) => {
     const { page } = s

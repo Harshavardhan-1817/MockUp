@@ -50,6 +50,26 @@ export function prefillFrom(interview) {
   return { jd: text(interview?.job_description), type: interview?.interview_type, difficulty: interview?.difficulty, role_name: text(interview?.role_name), support, company_name }
 }
 
+/** Reviews of single marks. Without a reply or an item there is nothing to show. */
+function readReviews(items) {
+  return list(items)
+    .map(v => ({ item_id: text(v.item_id), quote: text(v.quote), reason: text(v.reason), reply: text(v.reply), from: number(v.from), to: number(v.to), unstored: v.unstored === true }))
+    .filter(v => v.item_id)
+}
+
+/** `attempt` is the place in the stored list, which the server counts by, so it stays right when a broken redo is left out. */
+function readRedos(items, question) {
+  return (Array.isArray(items) ? items : [])
+    .map((r, i) => (r && typeof r === 'object' && !Array.isArray(r) ? { ...readResult({ ...r, redos: [] }, question), attempt: i + 1, unstored: ['kept', 'lost'].includes(r.unstored) ? r.unstored : '' } : null))
+    .filter(Boolean)
+}
+
+/** The mark of a checklist item, 0 to 2. */
+const readMark = (item) => {
+  const mark = number(item.mark)
+  return [0, 1, 2].includes(mark) ? mark : Math.max(0, ['missing', 'partial', 'present'].indexOf(item.status))
+}
+
 export function readResult(raw, question) {
   const r = raw && typeof raw === 'object' ? raw : {}
   const answer = BLANK.includes(text(r.answer).toLowerCase()) ? '' : text(r.answer)
@@ -75,7 +95,9 @@ export function readResult(raw, question) {
     where_you_are: text(r.where_you_are),
     next_step: text(r.next_step),
     improved_answer: text(r.improved_answer),
-    rubric: list(r.rubric).filter(i => i.label),
+    rubric: list(r.rubric).filter(i => i.label).map(i => ({ ...i, mark: readMark(i) })),
+    redos: readRedos(r.redos, question),
+    reviews: readReviews(r.reviews),
     strengths: list(r.strengths).map(s => (typeof s === 'string' ? { quote: '', why: s } : s)),
     fixes: (list(r.fixes).length ? list(r.fixes) : list(r.improvements)).map(f => (typeof f === 'string' ? { quote: '', issue: f, fix: '' } : f)),
     tips: list(r.delivery?.tips),
@@ -85,8 +107,10 @@ export function readResult(raw, question) {
 }
 
 export function readResults(interview) {
-  const questions = list(interview?.questions)
-  return list(interview?.results).map((r, i) => readResult(r, questions[i]))
+  const questions = Array.isArray(interview?.questions) ? interview.questions : []
+  const results = Array.isArray(interview?.results) ? interview.results : []
+  // `index` is the place in the stored list, which the server counts by.
+  return results.map((r, index) => r && { ...readResult(r, questions[index]), index }).filter(Boolean)
 }
 
 /** Overall score, or null when nothing in the interview could be scored. */

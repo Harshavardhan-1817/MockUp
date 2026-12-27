@@ -16,7 +16,7 @@ def post_audio(client, data=b"sound", content_type="audio/webm;codecs=opus", nam
 
 
 def test_root_is_public(anonymous):
-    assert anonymous.get("/").json() == {"status": "MockUp API is live", "version": "3.1"}
+    assert anonymous.get("/").json() == {"status": "MockUp API is live", "version": "3.2"}
 
 
 @pytest.mark.parametrize("method,url,kwargs", [
@@ -28,6 +28,9 @@ def test_root_is_public(anonymous):
     ("post", "/interview/save", {"json": SAVE}),
     ("get", "/interview/history/u1", {}),
     ("get", "/interview/some-id", {}),
+    ("post", "/interview/some-id/redo", {"json": {}}),
+    ("post", "/interview/some-id/review", {"json": {}}),
+    ("put", "/interview/some-id/summary", {"json": {}}),
 ])
 def test_everything_else_needs_a_login(anonymous, method, url, kwargs):
     for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "Basic test-token-u1"}):

@@ -52,10 +52,45 @@ function cleanFollowUp(raw, isLast) {
   return { ...asked, state: 'done', text: line(raw.text), duration: raw.duration ?? null, typed: !!raw.typed }
 }
 
+/** What a redo of one saved answer needs, or null when we can't tell which answer it belongs to. */
+function cleanRedo(raw, questions) {
+  const id = ['string', 'number'].includes(typeof raw?.interview_id) ? String(raw.interview_id).trim() : ''
+  if (!id || !Number.isInteger(raw.index) || raw.index < 0) return null
+  if (questions?.length !== 1 || !line(questions[0]?.question ?? questions[0])) return null
+  const last = raw.last && typeof raw.last === 'object' ? raw.last : {}
+  return {
+    interview_id: id,
+    index: raw.index,
+    attempt: [1, 2, 3].includes(raw.attempt) ? raw.attempt : 1,
+    last: {
+      score: Number.isFinite(last.score) ? last.score : null,
+      fixes: (Array.isArray(last.fixes) ? last.fixes : []).map(f => ({ issue: line(f?.issue), fix: line(f?.fix) })).filter(f => f.issue || f.fix).slice(0, 2),
+      next_step: line(last.next_step),
+    },
+  }
+}
+
+/** Whether there is something in it that the student would miss. */
+export const hasProgress = (session) => !!session && !!(session.answers.length || session.draft)
+
+/** The words for a session that is not finished: {title, detail}. */
+export function describeUnfinished(session) {
+  const { redo, answers, questions } = session
+  if (redo) {
+    const state = answers[0]?.state === 'scored' ? 'Your new answer is marked, but not stored yet.'
+      : answers.length ? "Your new answer isn't marked yet."
+        : session.draft ? 'You started a new answer.' : 'You have not answered it again yet.'
+    return { title: 'You have an unfinished redo', detail: `“${questions[0].question}” ${state}` }
+  }
+  return { title: 'You have an unfinished interview', detail: `${session.role_name || 'Your last interview'}: ${answers.length} of ${questions.length} questions answered.` }
+}
+
 /** Rebuilds a safe session from stored data, or null when it cannot be used. */
 function clean(raw) {
   if (!raw || typeof raw !== 'object' || raw.version !== VERSION || !Array.isArray(raw.questions) || !raw.questions.length) return null
   if (raw.questions.some(q => typeof q?.question !== 'string')) return null
+  const redo = 'redo' in raw ? cleanRedo(raw.redo, raw.questions) : undefined
+  if (redo === null) return null // it must never be saved as an interview of its own
   // Answers are given in order, so the first gap marks where the student is.
   const answers = []
   for (let index = 0; index < raw.questions.length; index++) {
@@ -68,6 +103,7 @@ function clean(raw) {
   answers.forEach((a, i) => { answers[i] = { ...a, followUp: cleanFollowUp(a.followUp, i === answers.length - 1 && a.state === 'pending') } })
   return {
     ...rest,
+    ...(redo && { redo }),
     client_id: raw.client_id || newId(),
     jd: raw.jd || '',
     type: raw.type || 'mixed',
@@ -160,8 +196,11 @@ function resultDetails(s, answer) {
 
 // elsewhere: '', 'open' = another tab has the interview, 'busy' = an answer is being given there.
 // tabCheck: '', 'asking' that tab, or 'refused' = it is still busy.
+// finish: 'idle', 'summary', 'saving', 'saved', 'failed', 'nothing' = no score to save, or 'left' = a redo was cancelled.
+// refused: '' or why a redo can't be stored: 'gone' = no such interview, 'no' = trying again won't help.
+// redone: which redo was finished or left {interview_id, index, saved, result}, for the way back to its scorecard.
 // waiting: '', 'busy' or 'unreachable' = trying again soon. offline = paused until the connection is back.
-const EMPTY = { session: null, active: null, waiting: '', offline: false, needLogin: false, elsewhere: '', tabCheck: '', finish: 'idle', finishError: '', interview: null, offer: null }
+const EMPTY = { session: null, active: null, waiting: '', offline: false, needLogin: false, elsewhere: '', tabCheck: '', finish: 'idle', finishError: '', refused: '', redone: null, interview: null, offer: null }
 
 /** One per student and tab. It outlives the page component, so scoring carries on while they look at another page. */
 class Room {
@@ -242,7 +281,7 @@ class Room {
 
   isCurrent(startedAt) { return !this.state.elsewhere && this.state.session?.startedAt === startedAt }
 
-  begin = ({ questions, jd = '', type = 'mixed', difficulty = 'fresher', role_name = '', jd_profile = null, support, company_name = '', company_about = '' }, launchKey) => {
+  begin = ({ questions, jd = '', type = 'mixed', difficulty = 'fresher', role_name = '', jd_profile = null, support, company_name = '', company_about = '', redo }, launchKey) => {
     this.state = EMPTY
     this.owner = false
     this.save({
@@ -253,6 +292,7 @@ class Room {
       support: support === 'interview' ? 'interview' : 'practice',
       company_name: line(company_name), company_about: line(company_about).slice(0, MAX_CHARS),
       currentQ: 0, draft: '', draftDuration: null, hints: 0, answers: [],
+      ...(redo && { redo: cleanRedo(redo, questions) }),
     })
   }
 
@@ -322,7 +362,7 @@ class Room {
 
   mayFollowUp(s, answer) {
     const type = questionType(s.questions[answer.index], s.type)
-    return !this.noFollowUps && !isOffline() && type !== 'closing' && countWords(answer.text) >= minWords(type)
+    return !s.redo && !this.noFollowUps && !isOffline() && type !== 'closing' && countWords(answer.text) >= minWords(type)
       && s.answers.filter(a => a.followUp?.question).length < MAX_FOLLOW_UPS
   }
 
@@ -472,6 +512,7 @@ class Room {
     const s = this.state.session
     if (!s || this.state.elsewhere || ['summary', 'saving', 'saved'].includes(this.state.finish)) return
     if (s.currentQ < s.questions.length || openFollowUp(s) || (!force && s.answers.some(a => a.state !== 'scored'))) return
+    if (s.redo) { await this.finishRedo(s); return }
 
     const results = s.answers.map(a => a.result || {
       status: 'not_scored',
@@ -517,6 +558,46 @@ class Room {
       if (this.isCurrent(s.startedAt)) this.set({ finish: 'failed', offline: !e.status && isOffline(), finishError: e.message, needLogin: e.status === 401 })
     }
   }
+
+  /** Stores a redone answer in the interview it belongs to. One that could not be scored is never stored. */
+  async finishRedo(s) {
+    const result = s.answers[0].result
+    if (!result) { this.set({ finish: 'nothing' }); return }
+    const { interview_id, index } = s.redo
+    // The id lets the scorecard see that a stored redo and this one are the same, after a lost reply.
+    const redone = { interview_id, index, saved: false, result: { ...result, client_id: s.client_id } }
+    this.set({ finish: 'saving', finishError: '', refused: '', redone })
+    let saved = false
+    try {
+      saved = (await api.saveRedo(this.userId, interview_id, { index, client_id: s.client_id, result }))?.saved === true
+    } catch (e) {
+      if (!this.isCurrent(s.startedAt)) return
+      if (e.status !== 405) { // 405 = a backend from before redos, which is the same as saved: false
+        this.saveUnreachable = !e.status
+        const refused = e.status === 404 ? 'gone' : e.status >= 400 && e.status < 500 && ![401, 408, 429].includes(e.status) ? 'no' : ''
+        this.set({ finish: 'failed', offline: !e.status && isOffline(), finishError: e.message, refused, needLogin: e.status === 401 })
+        return
+      }
+    }
+    if (!this.isCurrent(s.startedAt)) return
+    // Not stored and nobody here to see it: keep it on the device until they come back.
+    if (!saved && !this.listeners.size) { this.set({ finish: 'idle' }); return }
+    this.endRedo('saved', { ...redone, saved })
+  }
+
+  endRedo(finish, redone) {
+    clearSession(this.userId)
+    this.set({ finish, redone })
+  }
+
+  /** The result is only shown, because the server will never store it. */
+  showRefused = () => { if (this.state.session?.redo && this.state.refused === 'no') this.endRedo('saved', this.state.redone) }
+
+  /** Drops the redo, with what was written for it. The saved interview stays as it is. */
+  cancelRedo = () => {
+    const { session, elsewhere } = this.state
+    if (session?.redo && !elsewhere) this.endRedo('left', { interview_id: session.redo.interview_id, index: session.redo.index })
+  }
 }
 
 /**
@@ -524,6 +605,7 @@ class Room {
  * `key` names that one navigation; without them the saved interview is resumed.
  */
 export function openRoom(userId, launch, key) {
+  if (launch?.redo !== undefined && !cleanRedo(launch.redo, launch.questions)) launch = null
   let room = rooms.get(userId)
   if (!room) {
     room = new Room(userId)
@@ -532,15 +614,15 @@ export function openRoom(userId, launch, key) {
   } else if (room.state.elsewhere || !room.state.session) {
     const session = loadSession(userId)
     room.owner = false
-    room.state = session ? { ...EMPTY, session } : { ...room.state, elsewhere: '', session }
+    room.state = session || room.state.finish === 'left' ? { ...EMPTY, session } : { ...room.state, elsewhere: '', session }
   }
   const taken = !room.busy && busyElsewhere(readStored(userId))
   if (taken) room.state = { ...room.state, elsewhere: 'busy' }
   if (!launch) room.state = { ...room.state, offer: null }
   const current = room.state.session
   if (launch?.questions?.length && current?.launchKey !== key) {
-    // Never throw away answers without asking.
-    if (current && (taken || current.answers.length || current.draft)) room.state = { ...room.state, offer: { launch, key } }
+    // Never throw away answers without asking, nor a prepared interview for the redo of one answer.
+    if (current && (taken || hasProgress(current) || (launch.redo && !current.redo))) room.state = { ...room.state, offer: { launch, key } }
     else room.begin(launch, key)
   }
   return room

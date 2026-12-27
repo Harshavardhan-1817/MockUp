@@ -47,6 +47,12 @@ async function request(owner, config) {
   }
 }
 
+/** Backends before 3.2 have no such address. A 404 with our own sentence means the interview is gone. */
+function notReady(e) {
+  if (e.status === 405 || (e.status === 404 && /^not found$/i.test(e.message))) throw new ApiError("This isn't ready on the server yet. Try again after the next update.", 405)
+  throw e
+}
+
 // One place for every backend call. `owner` is the id of the student the data belongs to.
 export const api = {
   /** The free server sleeps when idle; call this early so it is awake when needed. */
@@ -82,6 +88,10 @@ export const api = {
     if (!id) throw new ApiError('The server did not confirm the save.')
     return id
   }),
+  /** These three change a saved interview. `saved: false` = the database refused, so nothing was stored. */
+  saveRedo: (owner, id, body) => request(owner, { method: 'post', url: `/interview/${id}/redo`, data: body }).catch(notReady),
+  review: (owner, id, body) => request(owner, { method: 'post', url: `/interview/${id}/review`, data: body }).catch(notReady),
+  saveSummary: (owner, id, summary) => request(owner, { method: 'put', url: `/interview/${id}/summary`, data: { summary } }).catch(notReady),
   history: (owner) => request(owner, { url: `/interview/history/${owner}` }).then(d => d.history || []),
   interview: (owner, id) => request(owner, { url: `/interview/${id}` }).then(d => d.interview).catch(async (e) => {
     if (e.status !== 404) throw e

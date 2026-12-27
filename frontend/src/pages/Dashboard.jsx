@@ -147,15 +147,21 @@ function Unfinished({ userId }) {
   const total = session.questions.length
   const at = (session.currentQ || 0) + 1
   const place = at > total ? 'all questions answered, results not opened yet' : `question ${at} of ${total}`
+  const { redo } = session
+  const text = redo
+    ? `Redo of question ${redo.index + 1} from ${interviewTitle(session)}${at > total ? ', answered, result not opened yet' : ''}.`
+    : `${interviewTitle(session)}, ${place}.`
   const discard = () => { clearSession(userId); setSession(null) }
 
   return (
     <section className="notice db-resume" aria-labelledby="db-resume">
       <div>
-        <h2 id="db-resume">{asking ? 'Discard this interview?' : 'Continue your interview'}</h2>
+        <h2 id="db-resume">{asking ? `Discard this ${redo ? 'redo' : 'interview'}?` : redo ? 'Finish your redo' : 'Continue your interview'}</h2>
         <p>{asking
-          ? 'Your answers so far will be deleted. This can’t be undone.'
-          : `${interviewTitle(session)}, ${place}. Started ${shortDate(session.startedAt).toLowerCase() || 'earlier'}.`}</p>
+          ? redo
+            ? 'Your new answer will be deleted. The interview it belongs to stays as it is.'
+            : 'Your answers so far will be deleted. This can’t be undone.'
+          : `${text} Started ${shortDate(session.startedAt).toLowerCase() || 'earlier'}.`}</p>
       </div>
       <div className="db-actions">
         {asking
