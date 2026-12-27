@@ -525,7 +525,6 @@ def fake_review(prompt: str) -> dict:
     shows_it = item_id not in SIGNALS or re.search(SIGNALS[item_id], pointed, re.IGNORECASE)
     raised = mode["review"] == "raise" or (mode["review"] == "auto" and bool(shows_it))
     return {"mark": 2 if mode["review"] == "raise" else first + raised,
-            "shows": "You say it in your own way, and these words do show it.",
             "missing": "Say in one sentence what you did or what came out of it."}
 
 

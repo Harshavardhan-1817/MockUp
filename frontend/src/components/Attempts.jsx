@@ -1,4 +1,4 @@
-import { attemptName, attemptsOf, compare, isGoodEnough, latestOf, MAX_REDOS, redosUsed } from '../lib/attempts'
+import { attemptName, attemptsOf, betterEarlierRedo, compare, isGoodEnough, latestOf, MAX_REDOS, redosUsed } from '../lib/attempts'
 import { StatusIcon } from './Checklist'
 import { ScoreMark } from './ScoreMark'
 import './Attempts.css'
@@ -51,11 +51,13 @@ export function BeforeAfter({ r, id, next, alone, onNext }) {
   const latest = latestOf(r)
   const change = compare(r, latest)
   const [head, more] = verdict(change)
-  const good = isGoodEnough(latest.final_score)
+  const best = betterEarlierRedo(r)
+  const reachedBefore = !!best && isGoodEnough(best.final_score) && !isGoodEnough(latest.final_score)
+  const good = isGoodEnough(latest.final_score) || reachedBefore
   const usedUp = redosUsed(r) >= MAX_REDOS
   return (
     <section className="at-change" aria-label="Before and after">
-      <p id={id}><b>{head}</b>{more && ` ${more}`}</p>
+      <p id={id}><b>{head}</b>{more && ` ${more}`}{best && ` Your best is ${best.final_score.toFixed(1)}, in redo ${best.attempt}.`}</p>
       <Items title="Now covered" items={change.covered} />
       <Items title="Now partly covered" items={change.partly} />
       <Items title={SLIPPED} items={change.slipped} />
@@ -66,7 +68,8 @@ export function BeforeAfter({ r, id, next, alone, onNext }) {
 
       <div className="at-next no-print">
         <p>
-          {good && change.change === 'lower' ? <b>Lower than your first try, but still interview ready.</b>
+          {reachedBefore ? <><b>You have shown you can do this.</b> Read redo {best.attempt} again, then move on.</>
+            : good && change.change === 'lower' ? <b>Lower than your first try, but still interview ready.</b>
             : good ? <><b>Good enough, move on.</b> 7 or more means interview ready.</>
             : usedUp ? <><b>That was the last of {MAX_REDOS} redos for this question.</b> Give another one a turn.</>
               : <><b>Try once more.</b>{latest.fixes.length > 0 && ' Fix the point below first.'}</>}

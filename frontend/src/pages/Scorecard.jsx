@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, useBlocker, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../lib/api'
 import { latestOf, nextToRedo, noteEarlier, redoLaunch, weakestQuestion, withReview, withStoredRedo, withSummary, withUnstoredRedo } from '../lib/attempts'
 import { TYPE_LABELS, LEVEL_NAMES, SUPPORT_NAMES, levelFor } from '../lib/levels'
@@ -171,7 +171,6 @@ function GoneCard({ user, redo }) {
 /** `onChange` gets a function that changes the interview. `pending` = a redo of one of these answers that is not finished, or just was. */
 function Card({ interview, onChange, onReview, unsaved, user, redone, pending }) {
   const navigate = useNavigate()
-  const [leaving, setLeaving] = useState(null) // what to do once the student agrees to lose the redo that only this page has
   usePrintOpen()
   const { questions, job_description: jd, interview_type: type, difficulty, role_name } = interview
   const session = readSession(interview)
@@ -184,7 +183,8 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
   const facts = [session.company_name, TYPE_LABELS[type], LEVEL_NAMES[difficulty], SUPPORT_NAMES[session.support], shortDate(interview.created_at)].filter(Boolean).join(' · ')
 
   const onlyHere = results.some(r => r.redos.some(x => x.unstored === 'lost'))
-  const askFirst = (go) => (onlyHere ? setLeaving(() => go) : go())
+  // Asks before every way out inside the app, also the logo and the back button.
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => onlyHere && currentLocation.pathname !== nextLocation.pathname)
   const retrySame = () => navigate('/interview', {
     state: own(user, { questions, jd, type, difficulty, role_name, jd_profile: { must_have_skills: session.must_have_skills }, support: session.support || 'practice', company_name: session.company_name, company_about: '' }),
   })
@@ -214,6 +214,7 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
   const [arriveAt] = useState(() => (redoneAt >= 0 || /^#question-\d+$/.test(window.location.hash) ? open[0] : -1))
   useEffect(() => {
     if (arriveAt >= 0) showQuestion(arriveAt, 'auto')
+    else window.scrollTo(0, 0) // the page before it may have been scrolled down
   }, [arriveAt])
 
   const nextAt = nextToRedo(results)
@@ -223,9 +224,9 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
   return (
     <Shell>
       {unsaved && <Unsaved interview={interview} user={user} />}
-      {leaving && (
+      {blocker.state === 'blocked' && (
         <LoseDialog title="Leave without your redo?" detail="Your last redo couldn’t be stored on your account, so only this page has it. If you go on, its answer and marks are gone. To keep them, stay here and print the page first."
-          stay="Stay here" leave="Go on without it" onStay={() => setLeaving(null)} onLeave={leaving} />
+          stay="Stay here" leave="Go on without it" onStay={blocker.reset} onLeave={blocker.proceed} />
       )}
 
       <header className="sc-head">
@@ -266,7 +267,7 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
 
       <div className="sc-actions no-print">
         {/* starting another interview would replace answers that aren't saved yet */}
-        {!unsaved && questions?.length > 0 && <button className="btn btn-primary" onClick={() => askFirst(retrySame)}>Retry same questions</button>}
+        {!unsaved && questions?.length > 0 && <button className="btn btn-primary" onClick={retrySame}>Retry same questions</button>}
         {!unsaved && <Link className="btn btn-outline" to="/setup" state={own(user, { prefill: prefillFrom(interview) })}>New questions</Link>}
         <button className="btn btn-quiet" onClick={() => window.print()}>Print or save as PDF</button>
         {!unsaved && questions?.some?.(q => q?.type === 'company') && (
@@ -282,7 +283,7 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
           <MarkedQuestion key={i} user={user} interviewId={interview.id} r={r} n={i + 1} company={session.company_name}
             open={open.includes(i)} onToggle={() => setOpen(now => (now.includes(i) ? now.filter(x => x !== i) : [...now, i]))}
             fresh={i === redoneAt} next={next} alone={results.length === 1} onNext={() => goTo(nextAt)}
-            onRedo={interview.id && r.question ? () => askFirst(() => redo(r)) : null}
+            onRedo={interview.id && r.question ? () => redo(r) : null}
             onReview={onReview} pending={pending?.index === r.index ? pending : null} weakest={i === weakestAt} />
         ))}
         {!results.length && <p className="sc-lead">No answers were saved with this interview.</p>}

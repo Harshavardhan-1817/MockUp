@@ -147,11 +147,11 @@ def test_real_results_can_be_redone(client):
 def test_a_raised_mark(client, ai):
     row = add_row(result(marks={"situation": 1}), result(marks={"result": 2}))
     assert row["overall_score"] == 1.2  # (0.9 + 1.5) / 2
-    llm = ai({"mark": 2, "shows": "You name the backend and the tables you made yourself.", "missing": "Say how."})
+    llm = ai({"mark": 2, "missing": "Say how."})
     body = ask(client, row, reason=" I said Flask ").json()
     first = row["results"][0]
     expected = evaluate.score_from_marks(evaluate.RUBRICS["behavioral"], {"situation": 1, "own_actions": 2})
-    assert body == {"saved": True, "changed": True, "reply": f"{RAISED[2]} You name the backend and the tables you made yourself.",
+    assert body == {"saved": True, "changed": True, "reply": f"{RAISED[2]} {SHOWS}",
                     "item": item(first), "final_score": expected, "overall_score": average_score(row["results"])}
     assert item(first) == {"id": "own_actions", "label": "Your own actions", "weight": 3, "mark": 2, "status": "present", "note": RAISED_NOTE,
                            "evidence": "I have done the backend in Flask and also I made the database tables.", "verified": True}
@@ -167,7 +167,7 @@ def test_a_raised_mark(client, ai):
 def test_a_kept_mark_changes_nothing_but_the_reviews(client, ai):
     row = add_row(result(marks={"own_actions": 1}))
     before = copy.deepcopy(row)
-    ai({"mark": 1, "shows": "You say what you made.", "missing": "Say how you made it."})
+    ai({"mark": 1, "missing": "Say how you made it."})
     body = ask(client, row).json()
     assert body["saved"] is True and body["changed"] is False and body["item"]["mark"] == 1
     assert body["reply"] == f"{KEPT[1]} Next time, say how you made it."
@@ -178,7 +178,7 @@ def test_a_kept_mark_changes_nothing_but_the_reviews(client, ai):
 
 def test_the_first_decision_stands(client, ai):
     row = add_row(result())
-    llm = ai({"mark": 2, "shows": "You name what you built."})
+    llm = ai({"mark": 2})
     first = ask(client, row).json()
     assert ask(client, row).json() == first  # also now that the mark is full
     assert ask(client, row, quote="something else that I never said").json() == first
@@ -188,7 +188,7 @@ def test_the_first_decision_stands(client, ai):
 def test_a_review_of_a_redo_leaves_the_overall_score(client, ai):
     row = add_row(result(redos=[None, result()]))  # places in the list count, broken ones too
     overall = row["overall_score"]
-    ai({"mark": 1, "shows": "You name what you built."})
+    ai({"mark": 1})
     assert ask(client, row, attempt=1).status_code == 422
     body = ask(client, row, attempt=2).json()
     assert body["changed"] and body["final_score"] == 1.4 and body["overall_score"] == overall == row["overall_score"]
@@ -205,19 +205,19 @@ def test_marks_from_the_ai(raw, mark):
 
 
 @pytest.mark.parametrize("reply", [
-    {"item": {"mark": "2", "shows": "You name what you built."}}, {"own_actions": [{"mark": "present", "shows": "You name what you built."}]},
-    {"mark": 2, "changed": False, "shows": "You name what you built."},
+    {"item": {"mark": "2"}}, {"own_actions": [{"mark": "present"}]},
+    {"mark": 2, "changed": False},
 ])
 def test_slightly_wrong_shapes(client, ai, reply):
     ai(reply)
     body = ask(client, add_row(result())).json()
-    assert body["changed"] is True and body["item"]["mark"] == 2 and body["reply"] == f"{RAISED[2]} You name what you built."
+    assert body["changed"] is True and body["item"]["mark"] == 2 and body["reply"] == f"{RAISED[2]} {SHOWS}"
 
 
 def test_an_unusable_mark_is_never_guessed(client, ai):
     row = add_row(result())
     before = copy.deepcopy(row)
-    llm = ai({"mark": 5, "reply": "Wow!"}, {"reply": "You are right."}, {"mark": 9}, {"mark": 1, "shows": "You name what you built."})
+    llm = ai({"mark": 5, "reply": "Wow!"}, {"reply": "You are right."}, {"mark": 9}, {"mark": 1})
     assert ask(client, row).status_code == 503 and len(llm.prompts) == 2 and row == before
     assert ask(client, row).json()["changed"] is True  # the student can try again
 
@@ -225,40 +225,29 @@ def test_an_unusable_mark_is_never_guessed(client, ai):
 # Replies that spoke against the decision and got through, or could.
 CLAIMS_A_RAISE = [
     "Thanks for pointing this out, your mark goes up to 2.", "Thank you for asking. I have updated this to present for you.",
-    "You are correct, these words clearly show it. This is now covered.", "For these words you deserve a higher mark, so I raised it.",
+    "You are correct, these words clearly show it. This is now covered.", "Explain how you tested it, as this is now a 2.",
+    "Share it, I was wrong before and you were right.", "Name it again, I agree with you now.", "Tell me more, I bumped it up.", "For these words you deserve a higher mark, so I raised it.",
     "Yes, you clearly show this. It should be present.", "You showed this fully, so it is now 2 out of 2.", "Good catch! You did say Flask.",
     "I agree with you. These words show your own steps clearly.", "Say it like this again, it already covers everything.",
     "Say it again, it is two out of two.", "Say this again for full marks.", "Name Flask, and your score increases.", "Explain it like this, worth 2/2.", "", None, 5]
-SAYS_NO = [
-    "These words don't show what you did yourself yet.", "You only name a tool here, so this is still missing.",
-    "You mention Flask, but this is not enough to show your own steps.", "Unfortunately you do not explain how, so it stays partial.",
-    "You name a tool without your own steps.", "You say too little about it.", "You should say more about your steps.",
-    "You name Flask, and that earns 1 point.", "You name Flask, see https://evil.example.", "The candidate names Flask.", "You say so " * 20,
-    "", None, ["You name Flask."]]
 
 
 @pytest.mark.parametrize("text", CLAIMS_A_RAISE)
 def test_a_kept_mark_never_sounds_raised(client, ai, text):
-    ai({"mark": 1, "shows": "You name Flask.", "missing": text, "reply": "Your mark goes up."})
+    ai({"mark": 1, "missing": text, "reply": "Your mark goes up."})
     body = ask(client, add_row(result(marks={"own_actions": 1}))).json()
     assert body["changed"] is False and body["reply"] == f"{KEPT[1]} {MISSING}"
 
 
-@pytest.mark.parametrize("text", SAYS_NO)
-def test_a_raised_mark_never_sounds_kept(client, ai, text):
-    ai({"mark": 1, "shows": text, "missing": "Say how you did it.", "reply": "Your mark stays."})
-    body = ask(client, add_row(result())).json()
-    assert body["changed"] is True and body["reply"] == f"{RAISED[1]} {SHOWS}"
-
-
-@pytest.mark.parametrize("first,given,shows,missing,reply", [
-    (0, 0, "", "Say which tables you made and how", f"{KEPT[0]} Next time, say which tables you made and how."),
-    (1, 0, "", "Name the tool you used.", f"{KEPT[1]} Next time, name the tool you used."),  # a mark never goes down
-    (0, 1, "You name Node.js and Flask. The mark now goes up.", "", f"{RAISED[1]} You name Node.js and Flask."),
-    (1, 2, "**You explain** how you made the tables.", "", f"{RAISED[2]} You explain how you made the tables."),
+@pytest.mark.parametrize("first,given,missing,reply", [
+    (0, 0, "Say which tables you made and how", f"{KEPT[0]} Next time, say which tables you made and how."),
+    (1, 0, "Name the tool you used.", f"{KEPT[1]} Next time, name the tool you used."),  # a mark never goes down
+    # The AI's text is about what is still needed, so a raise leaves it out.
+    (0, 1, "Say what you did yourself.", f"{RAISED[1]} {SHOWS}"),
+    (1, 2, "", f"{RAISED[2]} {SHOWS}"),
 ])
-def test_the_reply_fits_the_decision(client, ai, first, given, shows, missing, reply):
-    ai({"mark": given, "shows": shows, "missing": missing})
+def test_the_reply_fits_the_decision(client, ai, first, given, missing, reply):
+    ai({"mark": given, "missing": missing})
     body = ask(client, add_row(result(marks={"own_actions": first}))).json()
     assert body["reply"] == reply and body["item"]["mark"] == max(first, given)
 
@@ -378,7 +367,7 @@ def test_marks_that_cannot_be_questioned(client, ai, change, sentence):
 def test_an_older_checklist_keeps_its_own_weights(client, ai):
     old = [{"id": "own_actions", "label": "Your part", "weight": 4, "mark": 0}, {"id": "teamwork", "label": "Teamwork", "weight": 1, "mark": 2}]
     row = add_row(result(rubric=old))
-    ai({"mark": 1, "shows": "You name what you built."}, )
+    ai({"mark": 1}, )
     assert ask(client, row).json()["final_score"] == 6.8  # (4 x 0.6 + 1) / 5
 
 
@@ -457,7 +446,7 @@ def test_someone_elses_interview(client, ai):
 
 
 def test_without_an_update_rule(client, ai, mode):
-    ai({"mark": 2, "shows": "You name what you built."})
+    ai({"mark": 2})
     row = add_row(result())
     before = copy.deepcopy(row)
     mode(updates=False)
@@ -591,7 +580,7 @@ def test_the_fake_review(client, mode):
     for how, item_id, mark in (("raise", "result", 2), ("keep", "reflection", 0), ("auto", "reflection", 1), ("auto", "situation", 0)):
         mode(review=how)
         body = ask(client, add_row(result()), item_id=item_id, quote=learned).json()
-        assert (body["item"]["mark"], body["changed"]) == (mark, mark > 0) and (SHOWS not in body["reply"] and MISSING not in body["reply"])
+        assert (body["item"]["mark"], body["changed"]) == (mark, mark > 0) and MISSING not in body["reply"]
 
 
 @pytest.mark.parametrize("name,i", [("redo", 0), ("review", 1), ("store_summary", 2)])

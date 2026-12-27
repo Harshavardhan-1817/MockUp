@@ -80,7 +80,7 @@ export function ReviewMark({ user, interviewId, index, attempt, item, answer, fo
         Question this mark<span className="sr-only">: {item.label}</span>
       </button>
       <div id={id} hidden={!open} className="rv-form" ref={panel} tabIndex={-1} role="group" aria-label={`Question the mark for ${item.label}`}>
-        <p>{item.evidence ? 'This mark is based on the words quoted above.' : 'No words were found for this in your answer.'} Tap the words that show “{item.label}”.</p>
+        <p>{item.evidence ? 'This mark is based on the words quoted above.' : item.mark > 0 ? 'The marker’s quote for this didn’t match your exact words, so nothing is quoted.' : 'The marker found nothing for this in your answer.'} Tap the words that show “{item.label}”.</p>
         <p><b>Your mark can go up or stay, never down.</b> Only the words you tap can raise it. You can question each mark once.</p>
         <div className="rv-pieces">
           {pieces.map((list, part) => list.length > 0 && (

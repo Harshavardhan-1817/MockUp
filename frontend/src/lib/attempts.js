@@ -12,6 +12,12 @@ export const attemptName = (attempt) => (attempt ? `Redo ${attempt}` : 'First tr
 export const latestOf = (result) => result.redos.at(-1) || result
 export const isGoodEnough = (score) => score !== null && oneDecimal(score) >= GOOD_ENOUGH
 
+/** The redo with the highest score, when that is not the newest one and the difference is real. Otherwise null. */
+export function betterEarlierRedo(result) {
+  const best = result.redos.reduce((top, x) => (x.final_score !== null && x.final_score > (top?.final_score ?? -1) ? x : top), null)
+  return best && oneDecimal(best.final_score - (latestOf(result).final_score ?? 0)) > SAME ? best : null
+}
+
 /** How many redos are used up. A broken one still takes a place on the server. */
 export const redosUsed = (result) => result.redos.at(-1)?.attempt || 0
 

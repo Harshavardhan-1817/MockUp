@@ -995,6 +995,18 @@ const journeys = {
     await s.button('Stay here').click()
     await dialog.waitFor({ state: 'detached' })
     assert.ok(await page.locator('#question-1 .at-change').isVisible())
+    // Back first goes to this scorecard as it was before the redo: the redo is still shown.
+    await page.goBack()
+    await page.waitForTimeout(300)
+    assert.ok(await page.locator('#question-1 .at-change').isVisible())
+    // Every way out asks, not only the buttons.
+    for (const link of ['.topbar .logo', '.topbar-actions a', 'main a[href="/setup"]']) {
+      await page.locator(link).first().click()
+      await dialog.waitFor()
+      await s.button('Stay here').click()
+      await dialog.waitFor({ state: 'detached' })
+      assert.ok(page.url().includes(`/scorecard/${id}`))
+    }
     await s.redoButton(4).click()
     await s.button('Go on without it').click()
     await s.inRedo()
