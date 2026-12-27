@@ -131,15 +131,17 @@ async function open(browser, api) {
     // Holds back the replies of one address until open() lets them through, or fail() drops them. Nothing depends on timing.
     hold: async (address) => {
       let over = false
-      let decide
+      let decide, arrive
+      const arrived = new Promise(resolve => { arrive = resolve })
       const decision = new Promise(resolve => { decide = resolve })
       const handler = async (r) => {
         if (over || r.request().method() === 'OPTIONS') return r.fallback()
+        arrive()
         return await decision === 'open' ? r.fallback() : r.abort()
       }
       await context.route(address, handler)
       const end = (how) => { over = true; decide(how) } // the route stays: taking it away can let a held request through
-      return { open: () => end('open'), fail: () => end('fail') }
+      return { open: () => end('open'), fail: async () => { await arrived; end('fail') } } // a request still on its way would slip through
     },
     stored: () => page.evaluate(() => JSON.parse(localStorage.getItem('mockup:interview:u1'))),
   }
