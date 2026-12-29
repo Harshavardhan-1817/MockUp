@@ -11,7 +11,7 @@
 .au-error { margin-bottom: 16px; }
 .au-switch { margin-top: 20px; color: var(--ink-2); font-size: .95rem; }
 .au-switch + .au-switch { margin-top: 10px; }
-.au-link { padding: 0; border: 0; background: none; font: inherit; color: var(--pen); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.au-link { text-align: left; padding: 0; border: 0; background: none; font: inherit; color: var(--pen); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .au-wrap { overflow-wrap: anywhere; }
 .au-done { display: grid; gap: 14px; }
 .au-done b { overflow-wrap: anywhere; }
