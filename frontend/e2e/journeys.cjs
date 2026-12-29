@@ -59,6 +59,24 @@ const login = (uid, email) => ({
   user: { id: uid, email, aud: 'authenticated', app_metadata: {}, user_metadata: {} },
 })
 
+// Signs out and answers each Supabase login call by the last part of its path. A reply with a `status` is an error.
+async function signedOut({ context, page }, replies) {
+  const calls = []
+  await context.route(/supabase\.co\/auth/, r => {
+    const url = new URL(r.request().url())
+    const path = url.pathname.split('/').pop()
+    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' }
+    if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors })
+    calls.push({ path, method: r.request().method(), redirect: url.searchParams.get('redirect_to'), body: r.request().postDataJSON() })
+    const reply = replies[path] ?? { status: 500, message: `no reply set for ${path}` }
+    return r.fulfill({ status: reply.status ?? 200, json: reply, headers: cors })
+  })
+  await page.evaluate(key => localStorage.removeItem(key), TOKEN_KEY)
+  await page.goto(`${WEB}/login`)
+  await page.locator('#email').waitFor()
+  return calls
+}
+
 async function open(browser, api) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   context.setDefaultTimeout(15000)
@@ -1133,6 +1151,79 @@ const journeys = {
     await s.button('Replay').click()
     await page.getByText('Your turn').waitFor()
     assert.equal(asked.length, before, 'the limit is respected')
+  },
+  'account: an email that already has one gets a link to set a password, not "check your email"': async (s) => {
+    const { page } = s
+    const calls = await signedOut(s, {
+      signup: { id: 'u9', email: 'asha@example.com', aud: 'authenticated', app_metadata: {}, user_metadata: {}, identities: [] },
+      recover: {},
+    })
+    await page.goto(`${WEB}/signup`)
+    await page.fill('#email', 'asha@example.com')
+    await page.fill('#password', 'secret1')
+    await s.button('Create account').click()
+    await page.getByRole('heading', { name: 'You already have an account' }).waitFor()
+    assert.equal(await page.inputValue('#email'), 'asha@example.com', 'the email is kept')
+    await s.button('Email me a link').click()
+    await page.getByText('a link is on its way').waitFor()
+    const sent = calls.find(c => c.path === 'recover')
+    assert.equal(sent.body.email, 'asha@example.com')
+    assert.equal(sent.redirect, `${WEB}/dashboard`)
+  },
+  'account: a new email is told to check its inbox': async (s) => {
+    const { page } = s
+    await signedOut(s, { signup: { id: 'u9', email: 'new@example.com', aud: 'authenticated', app_metadata: {}, user_metadata: {}, identities: [{ id: 'i1', provider: 'email' }] } })
+    await page.goto(`${WEB}/signup`)
+    await page.fill('#email', 'new@example.com')
+    await page.fill('#password', 'secret1')
+    await s.button('Create account').click()
+    await page.getByRole('heading', { name: 'Check your email' }).waitFor()
+  },
+  'account: a wrong password offers a link, and a refused email says so': async (s) => {
+    const { page } = s
+    await signedOut(s, {
+      token: { status: 400, error_code: 'invalid_credentials', message: 'Invalid login credentials' },
+      recover: { status: 400, error_code: 'email_address_not_authorized', message: 'Email address not authorized' },
+    })
+    await page.setViewportSize({ width: 360, height: 640 })
+    await page.fill('#email', 'asha@example.com')
+    await page.fill('#password', 'secret1')
+    await page.locator('form button').click()
+    await page.getByText("That email and password don't match").waitFor()
+    await s.button('Forgot your password, or never set one?').click()
+    assert.equal(await page.inputValue('#email'), 'asha@example.com', 'the email is kept')
+    await s.button('Email me a link').click()
+    await page.getByText("We can't send email to this address yet").waitFor()
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 360), 'fits a small phone')
+  },
+  'account: the emailed link opens the password page, wherever it lands': async (s) => {
+    const { page } = s
+    const user = login('u2', 'bala@example.com').user
+    const calls = await signedOut(s, { user })
+    const jwt = ['{"alg":"HS256","typ":"JWT"}', '{"sub":"u2","exp":4102444800}', 'x'].map(p => Buffer.from(p).toString('base64url')).join('.')
+    const hash = `#access_token=${jwt}&expires_in=3600&expires_at=4102444800&refresh_token=x&token_type=bearer&type=recovery`
+    for (const landing of ['/', '/dashboard']) {
+      await page.goto('about:blank')
+      await page.goto(`${WEB}${landing}${hash}`)
+      await page.getByRole('heading', { name: 'Choose a password' }).waitFor()
+      await page.fill('#password', 'secret2')
+      await s.button('Save password').click()
+      await page.getByRole('heading', { name: 'Password saved' }).waitFor()
+    }
+    const saved = calls.filter(c => c.path === 'user' && c.method === 'PUT').map(c => c.body.password)
+    assert.deepEqual(saved, ['secret2', 'secret2'])
+    await page.getByRole('link', { name: 'Go to your dashboard' }).click()
+    await page.waitForURL('**/dashboard')
+  },
+  'account: an expired link says so and offers a new one': async (s) => {
+    const { page } = s
+    await signedOut(s, { recover: {} })
+    await page.goto('about:blank')
+    await page.goto(`${WEB}/#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired`)
+    await page.getByRole('heading', { name: 'This link no longer works' }).waitFor()
+    await page.fill('#email', 'asha@example.com')
+    await s.button('Email me a link').click()
+    await page.getByText('a link is on its way').waitFor()
   },
   'login expired in the room: signing in again removes the resume, not the answers': async (s) => {
     const { page } = s

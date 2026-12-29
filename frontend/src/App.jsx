@@ -6,6 +6,7 @@ import { PageError } from './components/PageError'
 import Landing from './pages/Landing'
 import Login from './pages/Login'
 import Signup from './pages/Signup'
+import ResetPassword from './pages/ResetPassword'
 
 // Loaded when needed, so the landing page stays light on slow connections.
 const Dashboard = lazy(() => import('./pages/Dashboard'))
@@ -37,6 +38,7 @@ function Pages() {
         <Route path="/" element={<Landing user={user} />} />
         <Route path="/login" element={!user ? <Login /> : <Navigate to="/dashboard" replace />} />
         <Route path="/signup" element={!user ? <Signup /> : <Navigate to="/dashboard" replace />} />
+        <Route path="/reset-password" element={<ResetPassword user={user} />} />
         <Route path="/dashboard" element={user ? <Dashboard user={user} /> : <Navigate to="/login" replace />} />
         <Route path="/setup" element={user ? <InterviewSetup user={user} /> : <Navigate to="/login" replace />} />
         <Route path="/interview" element={user ? <InterviewRoom user={user} /> : <Navigate to="/login" replace />} />
