@@ -84,3 +84,9 @@ export function markUp(answers, { strengths = [], fixes = [], max = 3 } = {}) {
   })
   return { parts, notes: placed.map(({ n, part, kind, index }) => ({ n, part, kind, index })) }
 }
+
+/** Marks only the words behind one checklist item. `evidence` holds one quote per line. */
+export function lightUp(answers, evidence) {
+  const quotes = String(evidence || '').split('\n').filter(q => q.trim()).map(quote => ({ quote }))
+  return markUp(answers, { strengths: quotes, max: quotes.length })
+}

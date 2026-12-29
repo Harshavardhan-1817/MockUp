@@ -206,7 +206,6 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
     const linked = Number(/^#question-(\d+)$/.exec(window.location.hash)?.[1]) - 1
     return [results[linked] ? linked : weakestQuestion(results)]
   })
-  const [weakestAt] = useState(() => weakestQuestion(results))
   const showQuestion = (i, behavior) => {
     const el = document.getElementById(`question-${i + 1}`)
     el?.focus({ preventScroll: true })
@@ -238,37 +237,25 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
         <div>
           <h1>{interviewTitle(interview)}</h1>
           {facts && <p className="sc-lead">{facts}</p>}
-        </div>
-        <div className="sc-score">
-          <ScoreMark score={score} size="lg" />
-          <div>
-            <p aria-hidden="true">{score !== null && 'out of 10'}</p>
-            <LevelChip score={score} />
+          <div className="sc-score">
+            <ScoreMark score={score} size="lg" />
+            <div>
+              <p aria-hidden="true">{score !== null && 'out of 10'}</p>
+              <LevelChip score={score} />
+            </div>
           </div>
         </div>
+        {results.length > 0 && <ScoreBars results={results} onPick={goTo} />}
       </header>
 
       <section className="sc-next" aria-label="Your result">
         {score === null && results.length > 0 && <p>We couldn’t score this interview. Your answers are below, and it doesn’t count towards your average.</p>}
-        {score !== null && <p><b>{score >= 7 ? 'How to go higher.' : 'How to move up.'}</b> {howToMoveUp(results, score)}</p>}
+        {score !== null && <p className="sc-up"><b>{score >= 7 ? 'How to go higher.' : 'How to move up.'}</b> {howToMoveUp(results, score)}</p>}
         {results.length > 0 && <p>You answered {answered} of {results.length} {results.length === 1 ? 'question' : 'questions'}.
           {unscored > 0 && score !== null && ` We couldn’t score ${unscored} of them, so ${unscored === 1 ? 'it is' : 'they are'} left out of the score.`}</p>}
         {anyRedo && score !== null && <p>Your overall score is the average of your first tries. Redos don’t change it.</p>}
         {olderMarking && <p className="hint">This interview was marked by an older version of MockUp, so don’t compare its score with newer ones.</p>}
       </section>
-
-      {results.length > 0 && (
-        <nav className="sc-grid" aria-label="Go to a question">
-          {results.map((r, i) => (
-            <button key={i} onClick={() => goTo(i)}
-              aria-label={`Question ${i + 1}, ${scoreWords(r)}${r.redos.length ? `, newest redo ${scoreWords(latestOf(r))}` : ''}`}>
-              <span>Q{i + 1}</span>
-              <b>{scoreText(r)}</b>
-              {r.redos.length > 0 && <small>redo {scoreText(latestOf(r))}</small>}
-            </button>
-          ))}
-        </nav>
-      )}
 
       <div className="sc-actions no-print">
         {/* starting another interview would replace answers that aren't saved yet */}
@@ -282,14 +269,14 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
 
       <Coaching user={user} interview={interview} results={results} summary={session.summary} onSummary={summary => onChange(now => withSummary(now, summary))} />
 
-      <section aria-labelledby="sc-questions">
+      <section className="sc-questions" aria-labelledby="sc-questions">
         <h2 id="sc-questions">Your marked answers</h2>
         {results.map((r, i) => (
           <MarkedQuestion key={i} user={user} interviewId={interview.id} r={r} n={i + 1} company={session.company_name}
             open={open.includes(i)} onToggle={() => setOpen(now => (now.includes(i) ? now.filter(x => x !== i) : [...now, i]))}
             fresh={i === redoneAt} next={next} alone={results.length === 1} onNext={() => goTo(nextAt)}
             onRedo={interview.id && r.question ? () => redo(r) : null}
-            onReview={onReview} pending={pending?.index === r.index ? pending : null} weakest={i === weakestAt} />
+            onReview={onReview} pending={pending?.index === r.index ? pending : null} />
         ))}
         {!results.length && <p className="sc-lead">No answers were saved with this interview.</p>}
       </section>
@@ -301,6 +288,28 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
 
 const scoreText = (r) => (r.final_score === null ? '–' : r.final_score.toFixed(1))
 const scoreWords = (r) => (r.final_score === null ? 'not scored' : `${r.final_score.toFixed(1)} out of 10`)
+
+/** One bar for each first try. A press goes to that question. */
+function ScoreBars({ results, onPick }) {
+  return (
+    <div className="sc-bars">
+      <nav className="sc-grid" aria-label="Go to a question">
+        {results.map((r, i) => (
+          <button key={i} onClick={() => onPick(i)}
+            aria-label={`Question ${i + 1}, ${scoreWords(r)}${r.redos.length ? `, newest redo ${scoreWords(latestOf(r))}` : ''}`}>
+            <span className="sc-bar">
+              <b>{scoreText(r)}</b>
+              <i className={r.final_score === null ? 'is-none' : r.final_score >= 7 ? 'is-ready' : ''} style={{ '--part': (r.final_score || 0) / 10 }} />
+            </span>
+            <span className="sc-bar-name">Q{i + 1}</span>
+            {r.redos.length > 0 && <small>redo {scoreText(latestOf(r))}</small>}
+          </button>
+        ))}
+      </nav>
+      <p className="sc-key">Solid blue is 7 or more: interview ready.</p>
+    </div>
+  )
+}
 
 /** Opens every closed section while printing, then puts it back. */
 function usePrintOpen() {

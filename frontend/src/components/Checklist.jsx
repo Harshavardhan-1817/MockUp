@@ -1,29 +1,39 @@
 import './Checklist.css'
 
 const STATUS = {
-  present: { text: 'Covered', path: 'M4 10.5l4 4 8-9' },
-  partial: { text: 'Partly covered', path: 'M4 11c2.5-4 4.5-4 6-1s3.5 3 6-1' },
-  missing: { text: 'Missing', path: 'M5 5l10 10M15 5L5 15' },
+  present: { text: 'Covered', part: 1 },
+  partial: { text: 'Partly covered', part: 0.6 },
+  missing: { text: 'Missing', part: 0 },
 }
 
-/** The pen mark of one status. */
+/** A ring, filled as far as the item counts. */
 export function StatusIcon({ status }) {
-  return <svg viewBox="0 0 20 20" aria-hidden="true"><path d={STATUS[status].path} /></svg>
+  const { part } = STATUS[status]
+  return (
+    <svg className="ring" viewBox="0 0 26 26" aria-hidden="true">
+      <circle className="ring-track" cx="13" cy="13" r="10" />
+      {part > 0 && <circle className="ring-part" cx="13" cy="13" r="10" pathLength="1" strokeDasharray={`${part} 1`} transform="rotate(-90 13 13)" />}
+    </svg>
+  )
 }
 
-/** The marking checklist: one line per item with its status and the marker's note. `lost` = the points each one cost. `children(item)` adds something below an item. */
-export function Checklist({ items, lost, children }) {
+/** The marking checklist: one line per item with its status and the marker's note. `lost` = the points each one cost. `children(item)` adds something below an item.
+    `canLight(item)` = its words are in the answer on this page: then the quote is a button, `lit` is the item whose words are lit. */
+export function Checklist({ items, lost, canLight, lit, onLight, children }) {
   return (
     <ul className="ck">
       {items.map((item, i) => {
         const key = STATUS[item.status] ? item.status : 'missing'
+        const quote = item.evidence && <>You said: “{item.evidence.replace(/\n+/g, ' … ')}”</>
         return (
           <li key={item.id || i} className={`ck-${key}`}>
             <StatusIcon status={key} />
             <div>
               <p className="ck-line"><b>{item.label}</b> <span>{STATUS[key].text}{lost?.[i] >= 0.05 && `, −${lost[i].toFixed(1)}`}{lost?.[i] >= 0.05 && <span className="sr-only"> points</span>}</span></p>
               {item.note && <p className="ck-note">{item.note}</p>}
-              {item.evidence && <p className="ck-note">You said: “{item.evidence.replace(/\n+/g, ' … ')}”</p>}
+              {quote && (canLight?.(item)
+                ? <button type="button" className="ck-note ck-quote" aria-pressed={lit === item} onClick={() => onLight(lit === item ? null : item)}>{quote} <span>{lit === item ? 'Shown in the answer' : 'Show in the answer'}</span></button>
+                : <p className="ck-note">{quote}</p>)}
               {children?.(item)}
             </div>
           </li>

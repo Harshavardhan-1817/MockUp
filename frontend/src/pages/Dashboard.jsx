@@ -8,6 +8,7 @@ import { own } from '../lib/owned'
 import { clearSession, loadSession } from '../lib/session'
 import { useRedo } from '../lib/useRedo'
 import { LevelChip, Spinner, TopBar } from '../components/ui'
+import { Orb } from '../components/Orb'
 import { LoadError } from '../components/LoadError'
 import { ScoreChart } from '../components/ScoreChart'
 import './Dashboard.css'
@@ -67,16 +68,19 @@ export default function Dashboard({ user }) {
         {state.status === 'error' && <LoadError title="We couldn't load your past interviews" error={state.error} onRetry={retry} />}
 
         {state.status === 'ready' && rows.length === 0 && (
-          <section className="answer-sheet db-empty">
-            <h2>Your answer sheet is blank</h2>
-            <p>Paste a job description and answer a few questions. Your marked answers will be saved here.</p>
-            <Link className="btn btn-primary btn-lg" to="/setup">Start your first interview</Link>
+          <section className="db-empty">
+            <div>
+              <h2>No interviews yet</h2>
+              <p>Paste a job description and answer a few questions. Your marked answers will be saved here.</p>
+              <Link className="btn btn-primary btn-lg" to="/setup">Start your first interview</Link>
+            </div>
+            <Orb />
           </section>
         )}
 
         {rows.length > 0 && (
           <>
-            <section className={scored.length > 1 ? 'sheet db-progress' : 'sheet'} aria-labelledby="db-scores">
+            <section className={scored.length > 1 ? 'db-scores db-progress' : 'db-scores'} aria-labelledby="db-scores">
               <div>
                 <h2 id="db-scores" className="sr-only">Your scores</h2>
                 <dl className="db-stats">

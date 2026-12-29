@@ -1,13 +1,13 @@
 .chart { position: relative; width: 100%; min-width: 0; }
 .chart svg, .chart svg * { transition: none !important; }
 .chart svg { display: block; max-width: 100%; }
-.chart-grid { stroke: var(--rule); }
+.chart-grid { stroke: #d9dce2; }
 .chart-goal { stroke: var(--ink-3); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .chart-axis { fill: var(--ink-3); font-size: 13px; }
-.chart-value, .chart-axis { paint-order: stroke; stroke: var(--sheet); stroke-width: 5px; stroke-linejoin: round; }
+.chart-value, .chart-axis { paint-order: stroke; stroke: var(--soft); stroke-width: 5px; stroke-linejoin: round; }
 .chart-value { fill: var(--ink); font-size: 14px; font-weight: 650; }
-.chart-line { fill: none; stroke: var(--pen); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.chart-dot { fill: var(--pen); stroke: var(--sheet); stroke-width: 2; }
+.chart-line { fill: none; stroke: var(--blue); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.chart-dot { fill: var(--blue); stroke: var(--soft); stroke-width: 2; }
 .chart-hit { fill: transparent; }
 .chart a { cursor: pointer; }
 .chart a:focus-visible { outline: none; }

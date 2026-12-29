@@ -6,7 +6,7 @@ import './Attempts.css'
 const scoreText = (score) => (score === null ? '–' : score.toFixed(1))
 const scoreWords = (score) => (score === null ? 'not scored' : `${score.toFixed(1)} out of 10`)
 
-/** The newest score in the red ring. With a redo, the first one stands beside it, crossed out when it was beaten. */
+/** The newest score. With a redo, the first one stands beside it, crossed out when it was beaten. */
 export function AttemptScores({ r, fresh }) {
   const latest = latestOf(r)
   if (latest === r) return <ScoreMark score={r.final_score} />
@@ -15,10 +15,10 @@ export function AttemptScores({ r, fresh }) {
     <div className={fresh ? 'at-scores at-fresh' : 'at-scores'}>
       <p className="at-old">
         <span className="sr-only">First try {scoreWords(r.final_score)}, newest redo:</span>
-        <span className={beaten ? 'hand at-beaten' : 'hand'} aria-hidden="true">{scoreText(r.final_score)}</span>
+        <span className={beaten ? 'at-beaten' : ''} aria-hidden="true">{scoreText(r.final_score)}</span>
         <small aria-hidden="true">first try</small>
       </p>
-      <ScoreMark score={latest.final_score} animate={fresh} />
+      <ScoreMark score={latest.final_score} />
     </div>
   )
 }

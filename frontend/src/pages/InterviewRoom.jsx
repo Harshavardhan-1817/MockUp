@@ -9,6 +9,7 @@ import { MAX_HINTS, describeUnfinished, getPref, hasProgress, minWords, openFoll
 import { canRecord, micError, openMic, record } from '../lib/recorder'
 import { canSpeak, createVoice } from '../lib/voice'
 import { LoseDialog } from '../components/LoseDialog'
+import { Orb } from '../components/Orb'
 import { Logo, Spinner } from '../components/ui'
 import './InterviewRoom.css'
 
@@ -65,6 +66,9 @@ export default function InterviewRoom({ user }) {
   const [signingIn, setSigningIn] = useState(false)
   const [signOutError, setSignOutError] = useState('')
   const [micProblem, setMicProblem] = useState('')
+  // What the interviewer is doing. It stays on screen between questions, so the question on screen tells it.
+  const [presence, setPresence] = useState('idle')
+  const levelRef = useRef(null) // how loud the voice is that sounds now
 
   useEffect(() => {
     // Drop the questions from the browser history, so a refresh resumes instead of starting over.
@@ -97,8 +101,8 @@ export default function InterviewRoom({ user }) {
         <h1>No interview is open</h1>
         <p>Set one up and it will start here. Finished interviews are on your dashboard.</p>
         <div className="rm-row">
-          <Link className="btn rm-primary" to="/setup">Set up an interview</Link>
-          <Link className="btn rm-secondary" to="/dashboard">Go to dashboard</Link>
+          <Link className="btn btn-primary" to="/setup">Set up an interview</Link>
+          <Link className="btn btn-outline" to="/dashboard">Go to dashboard</Link>
         </div>
       </div>
     </div>
@@ -111,7 +115,7 @@ export default function InterviewRoom({ user }) {
         <p>{session.redo ? 'This redo' : 'This interview'} is open there. Finish that answer first, then you can continue here.</p>
         <p>If you closed that tab, continue here. An answer that wasn&apos;t submitted there may be lost.</p>
         {tabCheck === 'refused' && <p className="rm-note is-bad" role="alert">The other tab is still taking your answer. Go to that tab and finish it first.</p>}
-        <button className="btn rm-primary" onClick={room.takeOver} aria-disabled={tabCheck === 'asking'}>
+        <button className="btn btn-primary" onClick={room.takeOver} aria-disabled={tabCheck === 'asking'}>
           {tabCheck === 'asking' ? <><Spinner label="Checking" />Checking the other tab</> : 'Continue in this tab'}
         </button>
       </div>
@@ -123,7 +127,7 @@ export default function InterviewRoom({ user }) {
       <div className="rm-message">
         <h1>{session.redo ? 'This redo' : 'This interview'} is open in another tab</h1>
         <p>Use one tab at a time, so your answers don&apos;t overwrite each other.</p>
-        <button className="btn rm-primary" onClick={room.takeOver}>Continue in this tab</button>
+        <button className="btn btn-primary" onClick={room.takeOver}>Continue in this tab</button>
       </div>
     </div>
   )
@@ -138,9 +142,9 @@ export default function InterviewRoom({ user }) {
           <p>{detail}</p>
           <p>{!next ? 'Starting a new interview replaces it.' : `Only one can be open at a time. ${session.redo ? 'If you start the new redo now, this one is deleted.' : 'If you redo one answer now, this interview is deleted.'}`}</p>
           <div className="rm-row">
-            <button className="btn rm-primary" onClick={room.keepCurrent}>Resume it</button>
-            <button className="btn rm-secondary" onClick={() => room.begin(offer.launch, offer.key)}>{next ? 'Delete it and redo' : 'Start new'}</button>
-            {next && <Link className="btn rm-quiet" to={`/scorecard/${next.interview_id}`} replace>Back to the scorecard</Link>}
+            <button className="btn btn-primary" onClick={room.keepCurrent}>Resume it</button>
+            <button className="btn btn-outline" onClick={() => room.begin(offer.launch, offer.key)}>{next ? 'Delete it and redo' : 'Start new'}</button>
+            {next && <Link className="btn btn-quiet" to={`/scorecard/${next.interview_id}`} replace>Back to the scorecard</Link>}
           </div>
         </div>
       </div>
@@ -175,10 +179,10 @@ export default function InterviewRoom({ user }) {
         <Logo to="/dashboard" />
         {session.role_name && <span className="rm-role">{session.role_name}</span>}
         {!!session.answers.length && !done && <span className="rm-scored">{scored} of {session.answers.length} scored</span>}
-        <Link className="btn rm-quiet" to={redo ? `/scorecard/${redo.interview_id}` : '/dashboard'} state={redo && hasProgress(session) ? waitingState(user, redo) : undefined} onClick={leaveUntouched}>Leave</Link>
+        <Link className="btn btn-quiet" to={redo ? `/scorecard/${redo.interview_id}` : '/dashboard'} state={redo && hasProgress(session) ? waitingState(user, redo) : undefined} onClick={leaveUntouched}>Leave</Link>
       </header>
       {leaving && (
-        <LoseDialog room
+        <LoseDialog
           title="Leave without this answer?" detail="The answer you are giving now isn't saved yet and will be lost. Your earlier answers are kept."
           stay="Stay here" leave="Leave" onStay={leaving.stay} onLeave={leaving.go}
         />
@@ -192,7 +196,7 @@ export default function InterviewRoom({ user }) {
       {needLogin && (
         <div className="rm-banner" role="alert">
           <span>Your login expired. {redo ? 'What you wrote is saved on this device.' : 'Your answers are saved on this device.'} {signOutError || `Sign in again to get ${redo ? 'it' : 'them'} scored.`}</span>
-          <button className="btn rm-secondary" onClick={() => (unsaved ? setSigningIn(true) : signInAgain())}>Sign in again</button>
+          <button className="btn btn-outline" onClick={() => (unsaved ? setSigningIn(true) : signInAgain())}>Sign in again</button>
         </div>
       )}
 
@@ -200,8 +204,12 @@ export default function InterviewRoom({ user }) {
         <Finish user={user} room={room} session={session} active={active} waiting={waiting} offline={offline} needLogin={needLogin} finish={finish} finishError={finishError} refused={refused} redone={redone} interview={interview} />
       ) : (
         <main className="rm-main">
+          <div className="rm-call">
+            <div className="rm-tile" aria-hidden="true"><Orb mode={presence} levelRef={levelRef} /><span className="rm-tag">Interviewer</span></div>
+            <Camera />
+          </div>
           {asking?.followUp.state === 'checking' ? (
-            <Checking key={`${session.startedAt}-${turn}-checking`} room={room} session={session} answer={asking} />
+            <Checking key={`${session.startedAt}-${turn}-checking`} room={room} session={session} answer={asking} setPresence={setPresence} />
           ) : (
             <Stage
               key={`${session.startedAt}-${turn}`}
@@ -216,9 +224,10 @@ export default function InterviewRoom({ user }) {
               setUnsaved={(value) => { setUnsaved(value); room.setBusy(value); if (!value) setSigningIn(false) }}
               micProblem={micProblem}
               setMicProblem={setMicProblem}
+              setPresence={setPresence}
+              levelRef={levelRef}
             />
           )}
-          <Camera />
         </main>
       )}
     </div>
@@ -226,10 +235,11 @@ export default function InterviewRoom({ user }) {
 }
 
 /** The interviewer reads the answer and may ask about it. The answer is already saved. */
-function Checking({ room, session, answer }) {
+function Checking({ room, session, answer, setPresence }) {
   const statusRef = useRef(null)
   const question = session.questions[answer.index]
   useEffect(() => { statusRef.current?.focus() }, [])
+  useEffect(() => { setPresence('thinking') }, [setPresence])
   return (
     <>
       <section className="rm-ask" aria-label="Question">
@@ -244,7 +254,7 @@ function Checking({ room, session, answer }) {
       </section>
       <div className="rm-dock" onClickCapture={ignoreDoubleClick}>
         <p className="rm-wait"><Spinner label="Working" />Your answer is saved. The interviewer may ask about it.</p>
-        <button className="btn rm-quiet" onClick={() => room.stopChecking(answer.index)}>Move on now</button>
+        <button className="btn btn-quiet" onClick={() => room.stopChecking(answer.index)}>Move on now</button>
       </div>
     </>
   )
@@ -305,7 +315,7 @@ function Hints({ hints, shown, onMore }) {
 /* One question or follow-up, from reading it aloud to handing the answer over.
    ready -> (thinking) -> opening -> recording -> transcribing -> next question
    with review, failed and typing as the ways out when voice does not work. */
-function Stage({ room, voice, voices, browserReads, setBrowserReads, session, main, resumed, setUnsaved, micProblem, setMicProblem }) {
+function Stage({ room, voice, voices, browserReads, setBrowserReads, session, main, resumed, setUnsaved, micProblem, setMicProblem, setPresence, levelRef }) {
   const followUp = main?.followUp // `main` is the answer this follow-up is about
   const index = main ? main.index : session.currentQ
   const question = session.questions[index]
@@ -428,6 +438,12 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
     if (takeRef.current) return takeRef.current.mic.level()
     return voiceRef.current?.level() || 0
   }, [])
+
+  const presence = reading && audible ? 'speaking' : phase === 'recording' ? 'listening' : phase === 'transcribing' ? 'thinking' : 'idle'
+  useEffect(() => {
+    levelRef.current = readLevel
+    setPresence(presence)
+  }, [presence, readLevel, levelRef, setPresence])
 
   async function startRecording() {
     if (!canRecord()) { startTyping(); return }
@@ -564,15 +580,14 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
     ready: 'Your turn', thinking: 'Thinking time', opening: 'Waiting for your microphone', recording: 'Listening',
     transcribing: 'Writing down what you said', failed: 'Your recording is kept', review: 'Check your answer', typing: 'Type your answer', sent: 'Saved',
   }[phase]
-  const penMode = reading && audible ? 'reading' : phase === 'recording' ? 'listening' : ['transcribing', 'sent'].includes(phase) ? 'writing' : phase === 'failed' ? 'hold' : 'idle'
 
   const recordButton = (label, first) => (
-    <button className={`btn ${first ? 'rm-primary' : 'rm-secondary'}`} ref={first ? primaryRef : null} onClick={startRecording}><Icon name="mic" />{label}</button>
+    <button className={`btn ${first ? 'btn-primary' : 'btn-outline'}`} ref={first ? primaryRef : null} onClick={startRecording}><Icon name="mic" />{label}</button>
   )
   const typeButton = (label, first) => (
-    <button className={`btn ${first ? 'rm-primary' : 'rm-secondary'}`} ref={first ? primaryRef : null} onClick={() => (phase === 'failed' && micFirst ? setLosing('type') : startTyping())}><Icon name="keyboard" />{label}</button>
+    <button className={`btn ${first ? 'btn-primary' : 'btn-outline'}`} ref={first ? primaryRef : null} onClick={() => (phase === 'failed' && micFirst ? setLosing('type') : startTyping())}><Icon name="keyboard" />{label}</button>
   )
-  const skipButton = <button className="btn rm-quiet" onClick={skip}><span>{redo ? 'Cancel' : 'Skip'}<span className="rm-word"> {redo ? 'redo' : followUp ? 'follow-up' : 'question'}</span></span></button>
+  const skipButton = <button className="btn btn-quiet" onClick={skip}><span>{redo ? 'Cancel' : 'Skip'}<span className="rm-word"> {redo ? 'redo' : followUp ? 'follow-up' : 'question'}</span></span></button>
   // On phones the answer gets the room: see .is-compact in the CSS.
   const compact = waitingToAnswer ? '' : ` is-compact${writing ? ' is-writing' : ''}${more ? ' is-open' : ''}`
 
@@ -658,13 +673,14 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
               placeholder={phase === 'typing' ? 'Write it the way you would say it.' : 'Type your answer here, or record again.'}
             />
           ) : (
-            <PenLine mode={penMode} readLevel={readLevel}>
+            <div className="rm-prompt">
               {waitingToAnswer && !reading && (
                 <p>{phase === 'thinking' ? 'Pick one real example. Decide the result you will end on.'
                   : followUp ? 'A short answer is enough. It is marked together with your first one.'
                   : micFirst ? 'The clock starts when you do. Take a breath first.' : 'Take your time. There is no limit when you type.'}</p>
               )}
-            </PenLine>
+              {phase === 'recording' && <Wave readLevel={readLevel} />}
+            </div>
           )}
         </div>
         <p className="sr-only" aria-live="polite">{timed && left > 0 && (left <= 10 ? '10 seconds left' : left <= 30 && phase !== 'thinking' ? '30 seconds left' : '')}</p>
@@ -697,7 +713,7 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
           <>
             {followUp && <p className="rm-small rm-free">Skipping this follow-up costs nothing.</p>}
             {micFirst ? recordButton('Start answering', true) : typeButton('Type my answer', true)}
-            {micFirst && !followUp && <button className="btn rm-secondary" onClick={() => { stopReading(); move('thinking', ['ready']) }}>Think for {THINK_SECONDS} s</button>}
+            {micFirst && !followUp && <button className="btn btn-outline" onClick={() => { stopReading(); move('thinking', ['ready']) }}>Think for {THINK_SECONDS} s</button>}
             {micFirst ? typeButton('Type instead', false) : voiceWorks && recordButton('Try the microphone', false)}
             {skipButton}
           </>
@@ -709,12 +725,12 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
             {typeButton('Type instead', false)}
           </>
         )}
-        {phase === 'recording' && <button className="btn rm-primary" ref={primaryRef} onClick={finishRecording}><Icon name="stop" />Done answering<span className="rm-dock-time" aria-hidden="true">{clock(left)}</span></button>}
+        {phase === 'recording' && <button className="btn btn-primary" ref={primaryRef} onClick={finishRecording}><Icon name="stop" />Done answering<span className="rm-dock-time" aria-hidden="true">{clock(left)}</span></button>}
         {phase === 'transcribing' && <p className="rm-wait"><Spinner label="Working" />One moment. Scoring happens in the background.</p>}
         {phase === 'failed' && (
           <>
             {!micFirst && typeButton('Type my answer', true)}
-            <button className={`btn ${micFirst ? 'rm-primary' : 'rm-secondary'}`} ref={micFirst ? primaryRef : null} onClick={transcribe}><Icon name="replay" />Try again</button>
+            <button className={`btn ${micFirst ? 'btn-primary' : 'btn-outline'}`} ref={micFirst ? primaryRef : null} onClick={transcribe}><Icon name="replay" />Try again</button>
             {micFirst && typeButton('Type instead', false)}
             {micFirst && recordButton('Record again', false)}
             {skipButton}
@@ -722,21 +738,21 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
         )}
         {phase === 'review' && (
           <>
-            {words > 0 && <button className="btn rm-primary" ref={primaryRef} onClick={() => send(text, spokenFor)}>Submit answer</button>}
+            {words > 0 && <button className="btn btn-primary" ref={primaryRef} onClick={() => send(text, spokenFor)}>Submit answer</button>}
             {voiceWorks && recordButton('Record again', !words)}
             {skipButton}
           </>
         )}
         {phase === 'typing' && (
           <>
-            <button className="btn rm-primary" ref={primaryRef} disabled={!words} onClick={() => send(text, null)}>Submit answer</button>
+            <button className="btn btn-primary" ref={primaryRef} disabled={!words} onClick={() => send(text, null)}>Submit answer</button>
             {micFirst && !words && recordButton(<span><span className="rm-word">Answer by </span><span className="rm-voice">voice</span></span>, false)}
             {skipButton}
           </>
         )}
       </div>
       {losing && (
-        <LoseDialog room
+        <LoseDialog
           title={losing === 'type' ? 'Type instead of using your recording?' : redo ? 'Cancel this redo?' : followUp ? 'Skip this follow-up?' : 'Skip this question?'}
           detail={phase === 'failed' ? 'Your recording will be deleted. You can also try again to turn it into text.' : `What you wrote for it will be deleted.${redo ? ' Your saved answer and its score stay.' : ''}`}
           stay="Keep my answer" leave={losing === 'type' ? 'Delete and type' : redo ? 'Delete and go back' : 'Skip and delete'} onStay={() => setLosing('')} onLeave={() => (losing === 'type' ? startTyping() : skipNow())}
@@ -759,187 +775,35 @@ function ignoreDoubleClick(e) {
   if (e.detail > 1) { e.preventDefault(); e.stopPropagation() }
 }
 
-/* The answer sheet. A red pen writes while the question is read aloud, then a
-   blue one writes your voice: the height of each stroke is how loud you are,
-   and silence is a flat line. */
-function PenLine({ mode, readLevel, children }) {
+const BAR = 6 // pixels from one bar to the next
+const BAR_EVERY = 70 // milliseconds
+
+/** Your voice while it is recorded: one bar for each moment, as high as it was loud. Silence is a row of dots. */
+function Wave({ readLevel }) {
   const canvasRef = useRef(null)
-  const penRef = useRef(null)
-  const engineRef = useRef(null)
-
   useEffect(() => {
-    const engine = new PenEngine(canvasRef.current, penRef.current, readLevel)
-    engineRef.current = engine
-    return () => engine.destroy()
+    const canvas = canvasRef.current
+    const ctx = canvas.getContext('2d')
+    const color = getComputedStyle(document.documentElement).getPropertyValue('--blue')
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const heard = []
+    const tick = setInterval(() => {
+      const { clientWidth: width, clientHeight: height } = canvas
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      if (canvas.width !== width * dpr || canvas.height !== height * dpr) { canvas.width = width * dpr; canvas.height = height * dpr }
+      heard.push(readLevel())
+      if (heard.length > width / BAR) heard.splice(0, heard.length - Math.floor(width / BAR))
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.clearRect(0, 0, width, height)
+      ctx.fillStyle = color
+      heard.forEach((level, i) => {
+        const tall = Math.max(3, level * height)
+        ctx.fillRect(i * BAR, (height - tall) / 2, 3, tall)
+      })
+    }, calm ? 400 : BAR_EVERY)
+    return () => clearInterval(tick)
   }, [readLevel])
-  useEffect(() => { engineRef.current.setMode(mode) }, [mode, readLevel])
-
-  return (
-    <div className="rm-paper">
-      <canvas ref={canvasRef} aria-hidden="true" />
-      {children}
-      <svg ref={penRef} className="rm-pen" viewBox="0 0 24 132" aria-hidden="true">
-        <path d="M12 132 8.6 116h6.8z" fill="#c9a44c" />
-        <path d="M12 132l-1.3-5h2.6z" fill="#142036" />
-        <path d="M8.6 116 5 98h14l-3.6 18z" fill="#142036" />
-        <rect className="rm-pen-body" x="5" y="30" width="14" height="68" />
-        <path d="M8 34h2.4v60H8z" fill="#fff" opacity=".35" />
-        <path d="M5 30V10a7 7 0 0 1 14 0v20z" fill="#142036" />
-        <path d="M17 9h4.2v34a2.1 2.1 0 0 1-4.2 0z" fill="#8c98ad" />
-      </svg>
-    </div>
-  )
-}
-
-const ROW = 36
-const MARGIN = 44
-const FIRST_ROW = 1 // leave a line free above, as you would on paper
-const SPEED = 58 // pixels a second along the line
-const LOOP = 3.4 // loops a second, like quick handwriting
-
-class PenEngine {
-  constructor(canvas, pen, readLevel) {
-    this.canvas = canvas
-    this.pen = pen
-    this.readLevel = readLevel
-    this.ctx = canvas.getContext('2d')
-    this.calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const css = getComputedStyle(document.documentElement)
-    this.colors = { rule: css.getPropertyValue('--rule'), blue: css.getPropertyValue('--pen'), red: css.getPropertyValue('--red') }
-    this.mode = 'idle'
-    this.tip = { x: 0, y: 0 }
-    this.clear('blue')
-    this.observer = new ResizeObserver(() => this.resize())
-    this.observer.observe(canvas)
-    this.resize()
-  }
-
-  clear(ink) {
-    this.lines = [[]]
-    this.ink = ink
-    this.x = 0
-    this.phase = 0
-    this.size = 1
-    this.level = 0
-    this.scroll = 0
-    this.fade = 1
-  }
-
-  resize() {
-    const { clientWidth, clientHeight } = this.canvas
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    this.width = clientWidth
-    this.height = clientHeight
-    this.canvas.width = clientWidth * dpr
-    this.canvas.height = clientHeight * dpr
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    const [x, y] = this.penTarget()
-    this.tip = { x, y }
-    this.draw()
-  }
-
-  setMode(mode) {
-    if (mode === this.mode) return
-    const before = this.mode
-    this.mode = mode
-    if (mode === 'reading') this.clear('red')
-    if (mode === 'listening') this.clear('blue')
-    if (mode === 'writing' && before === 'listening' && this.x > 0) this.newLine()
-    this.last = performance.now()
-    cancelAnimationFrame(this.raf)
-    this.raf = requestAnimationFrame(this.frame)
-  }
-
-  newLine() { this.lines.push([]); this.x = this.phase = 0 }
-
-  frame = (now) => {
-    // With reduced motion the line is redrawn a few times a second, without the moving pen.
-    if (this.calm && now - this.last < 250) { this.raf = requestAnimationFrame(this.frame); return }
-    const dt = Math.min(0.3, Math.max(0, (now - this.last) / 1000))
-    this.last = now
-    const writes = ['reading', 'listening', 'writing'].includes(this.mode)
-    if (writes) this.advance(dt, now)
-    if (this.mode === 'idle' && this.lines[0].length) {
-      this.fade -= this.calm ? 1 : dt * 2.5
-      if (this.fade <= 0) this.clear('blue')
-    }
-    const rows = Math.max(1, Math.floor(this.height / ROW))
-    const target = Math.max(0, this.lines.length + FIRST_ROW - rows) * ROW
-    this.scroll = this.calm || Math.abs(target - this.scroll) < 0.5 ? target : this.scroll + (target - this.scroll) * Math.min(1, dt * 7)
-    const arrived = this.movePen(dt)
-    this.draw()
-    const settling = !arrived || this.scroll !== target || (this.mode === 'idle' && this.lines[0].length)
-    if (writes || settling) this.raf = requestAnimationFrame(this.frame)
-  }
-
-  advance(dt, now) {
-    const heard = this.mode === 'writing' ? 0.32 + 0.12 * Math.sin(now / 170) : this.readLevel()
-    this.level += (heard - this.level) * Math.min(1, dt * (heard > this.level ? 28 : 11))
-    const steps = Math.max(1, Math.round(dt * 60))
-    for (let i = 0; i < steps; i++) {
-      const step = dt / steps
-      this.x += SPEED * step
-      // Loops start and end on the line, so pauses stay flat. Each one gets its own height, like letters.
-      if (this.phase > 0 || this.level > 0.06) this.phase += Math.PI * 2 * LOOP * step
-      if (this.phase >= Math.PI * 2) { this.phase = 0; this.size = 0.62 + Math.random() * 0.38 }
-      const height = this.phase ? (0.16 + this.level * 0.84) * 28 * this.size : 0
-      const line = this.lines[this.lines.length - 1]
-      line.push(this.x + Math.sin(this.phase) * height * 0.3, (height * (1 - Math.cos(this.phase))) / 2)
-      if (this.x > this.width - MARGIN - 26) this.newLine()
-    }
-  }
-
-  draw() {
-    const { ctx, width, height, lines } = this
-    if (!width) return
-    ctx.clearRect(0, 0, width, height)
-    ctx.lineWidth = 1
-    ctx.strokeStyle = this.colors.rule
-    ctx.beginPath()
-    for (let y = ROW - (this.scroll % ROW) - 0.5; y < height; y += ROW) { ctx.moveTo(0, y); ctx.lineTo(width, y) }
-    ctx.stroke()
-
-    ctx.lineWidth = 1.9
-    ctx.lineJoin = ctx.lineCap = 'round'
-    ctx.strokeStyle = this.colors[this.ink]
-    ctx.globalAlpha = Math.max(0, this.fade)
-    const base = (row) => (row + FIRST_ROW + 1) * ROW - 2 - this.scroll
-    lines.forEach((line, row) => {
-      const y = base(row)
-      if (y < -ROW || !line.length) return
-      ctx.beginPath()
-      ctx.moveTo(MARGIN + line[0], y - line[1])
-      for (let i = 2; i < line.length; i += 2) ctx.lineTo(MARGIN + line[i], y - line[i + 1])
-      ctx.stroke()
-    })
-    ctx.globalAlpha = 1
-
-    this.pen.style.transform = `translate(${this.tip.x}px, ${this.tip.y}px) rotate(32deg)`
-    this.pen.dataset.ink = this.ink
-  }
-
-  /** Where the tip belongs: on the end of the ink, or laid aside when there is none. */
-  penTarget() {
-    const line = this.lines[this.lines.length - 1]
-    if (!line.length) return [this.width - 90, this.height - 12]
-    const y = (this.lines.length + FIRST_ROW) * ROW - 2 - this.scroll
-    return [MARGIN + line[line.length - 2], y - line[line.length - 1]]
-  }
-
-  /** Follows the ink exactly, glides over larger gaps. Returns true once it is there. */
-  movePen(dt) {
-    const [x, y] = this.penTarget()
-    const far = Math.hypot(x - this.tip.x, y - this.tip.y) > 14
-    const pull = far && !this.calm ? Math.min(1, dt * 14) : 1
-    this.tip.x += (x - this.tip.x) * pull
-    this.tip.y += (y - this.tip.y) * pull
-    return !far
-  }
-
-  destroy() {
-    cancelAnimationFrame(this.raf)
-    this.observer.disconnect()
-  }
+  return <canvas className="rm-wave" ref={canvasRef} aria-hidden="true" />
 }
 
 const CAMERA_ERRORS = {
@@ -981,7 +845,9 @@ function Camera() {
 
   if (!wanted) return (
     <aside className="rm-cam is-off" aria-label="Camera">
-      <button className="btn rm-tool" onClick={() => choose(true)}><Icon name="camera" />Turn on camera</button>
+      <p>Your camera is off. If you turn it on, only you see it.</p>
+      <button className="btn rm-tool" onClick={() => choose(true)}><Icon name="camera" /><span>Turn on camera</span></button>
+      <span className="rm-tag" aria-hidden="true">You</span>
     </aside>
   )
   return (
@@ -997,8 +863,8 @@ function Camera() {
       ) : (
         <>
           <video ref={videoRef} autoPlay muted playsInline aria-label="Your camera" />
-          <button className="btn rm-tool" onClick={() => choose(false)} aria-label="Turn off camera"><Icon name="camera" /><span>Turn off camera</span></button>
-          <p>Only you see this. It isn&apos;t recorded or scored.</p>
+          <button className="btn rm-tool" onClick={() => choose(false)} aria-label="Turn off camera"><Icon name="camera" /></button>
+          <p><span className="rm-tag" aria-hidden="true">You</span> Only you see this. It isn&apos;t recorded or scored.</p>
         </>
       )}
     </aside>
@@ -1044,6 +910,7 @@ function Finish({ user, room, session, active, waiting, offline, needLogin, fini
 
   return (
     <main className="rm-finish">
+      <Orb className="rm-finish-orb" mode={!offline && !needLogin && !waiting && (building || answers.some(x => x.state === 'pending')) ? 'thinking' : 'idle'} />
       <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
       <p className="rm-finish-detail" role="status">{building && <Spinner label="Working" />}{detail}</p>
 
@@ -1067,18 +934,18 @@ function Finish({ user, room, session, active, waiting, offline, needLogin, fini
       <div className="rm-dock">
         {finish === 'failed' && (
           <>
-            {!refused && <button className="btn rm-primary" onClick={() => room.finish(true)}>Try saving again</button>}
-            {redo ? <button className={`btn ${refused ? 'rm-primary' : 'rm-secondary'}`} onClick={viewRedo}>View it anyway</button>
-              : <button className="btn rm-secondary" onClick={() => navigate('/scorecard', { state: own(user, { interview, unsaved: true }) })}>View results anyway</button>}
+            {!refused && <button className="btn btn-primary" onClick={() => room.finish(true)}>Try saving again</button>}
+            {redo ? <button className={`btn ${refused ? 'btn-primary' : 'btn-outline'}`} onClick={viewRedo}>View it anyway</button>
+              : <button className="btn btn-outline" onClick={() => navigate('/scorecard', { state: own(user, { interview, unsaved: true }) })}>View results anyway</button>}
           </>
         )}
-        {offline && !needLogin && finish !== 'failed' && <button className="btn rm-secondary" onClick={room.resume}>Try now</button>}
+        {offline && !needLogin && finish !== 'failed' && <button className="btn btn-outline" onClick={room.resume}>Try now</button>}
         {!offline && finish !== 'failed' && !building && failed > 0 && (
-          <button className="btn rm-primary" onClick={() => room.retry()}>{failed > 1 ? 'Try all again' : 'Try again'}</button>
+          <button className="btn btn-primary" onClick={() => room.retry()}>{failed > 1 ? 'Try all again' : 'Try again'}</button>
         )}
-        {redo && !needLogin && !building && !allScored && (failed > 0 || waiting || offline) && <Link className="btn rm-secondary" to={`/scorecard/${redo.interview_id}`} state={waitingState(user, redo)}>Back to the scorecard</Link>}
+        {redo && !needLogin && !building && !allScored && (failed > 0 || waiting || offline) && <Link className="btn btn-outline" to={`/scorecard/${redo.interview_id}`} state={waitingState(user, redo)}>Back to the scorecard</Link>}
         {finish === 'idle' && !needLogin && !offline && scored > 0 && (failed > 0 || waiting) && (
-          <button className="btn rm-secondary" onClick={() => room.finish(true)}>Finish without {answers.length - scored === 1 ? 'it' : 'these'}</button>
+          <button className="btn btn-outline" onClick={() => room.finish(true)}>Finish without {answers.length - scored === 1 ? 'it' : 'these'}</button>
         )}
       </div>
     </main>

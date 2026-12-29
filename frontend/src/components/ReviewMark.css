@@ -1,4 +1,4 @@
-.rv-open { border: 0; background: none; color: var(--pen); font-weight: 600; font-size: .94rem; min-height: 44px; padding: 8px 0; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--rule-strong); }
+.rv-open { border: 0; background: none; color: var(--blue); font-weight: 600; font-size: .94rem; min-height: 44px; padding: 8px 0; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--rule-strong); }
 .rv-open:hover { text-decoration-color: currentColor; }
 .rv-form { display: grid; gap: 10px; padding: 4px 0 10px; }
 .rv-form[hidden] { display: none; }
@@ -7,15 +7,15 @@
 .rv-form label { font-weight: 600; font-size: .95rem; margin-top: 4px; }
 /* a long answer scrolls in its own box, so Send stays near */
 .rv-pieces { background: var(--sheet); border: 1px solid var(--rule-strong); border-radius: var(--r); max-height: min(340px, 52vh); overflow-y: auto; }
-.rv-pieces button { display: block; width: 100%; min-height: 44px; padding: 9px 12px; border: 0; border-bottom: 1px solid var(--rule); background: none; text-align: left; color: var(--pen-dark); overflow-wrap: anywhere; }
+.rv-pieces button { display: block; width: 100%; min-height: 44px; padding: 9px 12px; border: 0; border-bottom: 1px solid var(--rule); background: none; text-align: left; overflow-wrap: anywhere; }
 .rv-pieces button:focus-visible { outline-offset: -3px; }
 .rv-pieces > div:last-child button:last-child { border-bottom: 0; }
-.rv-pieces button[aria-pressed='true'] { background: var(--pen-tint); }
+.rv-pieces button[aria-pressed='true'] { background: var(--blue-tint); }
 .rv-pieces button[aria-pressed='true'] span { background: var(--hl-good); border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone; padding: 1px 2px; }
 .rv-part { padding: 9px 12px 3px; font-weight: 600; font-size: .9rem; color: var(--ink-2); }
 .rv-actions { display: flex; gap: 8px; }
 .rv-actions .btn-primary { min-width: 120px; }
-.rv-reply { margin-top: 8px; padding: 2px 0 2px 12px; border-left: 2px solid var(--margin-line); font-size: .95rem; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.rv-reply { margin-top: 8px; padding: 2px 0 2px 12px; border-left: 2px solid var(--blue-soft); font-size: .95rem; display: grid; gap: 4px; overflow-wrap: anywhere; }
 .rv-quote { color: var(--ink-2); }
 .rv [aria-disabled='true'] { opacity: .55; cursor: not-allowed; }
 .rv-full { color: var(--amber); font-size: .95rem; }

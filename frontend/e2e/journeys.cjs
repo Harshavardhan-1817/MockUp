@@ -173,7 +173,7 @@ const journeys = {
     await s.setup()
     for (const n of [1, 2, 3]) await s.speak(n)
     await s.scorecard()
-    const overall = await s.page.locator('.sc-score .hand').textContent()
+    const overall = await s.page.locator('.sc-score .score-figure').textContent()
     assert.equal(overall, mean(await s.scores()))
     assert.ok(await s.page.locator('.sc mark').count(), 'the answer has marked words')
     await s.page.getByRole('link', { name: 'Dashboard' }).click()
@@ -191,7 +191,7 @@ const journeys = {
     await s.scorecard()
     const scores = await s.scores()
     assert.equal(scores[2], '0.0')
-    assert.equal(await s.page.locator('.sc-score .hand').textContent(), mean(scores))
+    assert.equal(await s.page.locator('.sc-score .score-figure').textContent(), mean(scores))
     await s.page.locator('.sc-next').getByText('Question 3 scored 0 because it has no real answer.').waitFor()
     // The points shown for each question add up to what is missing from its score.
     for (const n of [1, 2]) {
@@ -225,7 +225,7 @@ const journeys = {
     await s.scorecard()
     const scores = await s.scores()
     assert.equal(scores[0], '–')
-    assert.equal(await s.page.locator('.sc-score .hand').textContent(), mean(scores.slice(1)))
+    assert.equal(await s.page.locator('.sc-score .score-figure').textContent(), mean(scores.slice(1)))
     assert.equal((await s.history('u1'))[0].results[0].final_score, null)
   },
   'failed save keeps the results and retries once': async (s) => {
@@ -922,8 +922,8 @@ const journeys = {
     await s.button('View it anyway').click()
     const seen = async () => {
       await page.getByRole('heading', { name: 'This interview is gone' }).waitFor()
-      assert.ok((await page.locator('.ma-sheet').innerText()).includes('In my college project'), 'the answer')
-      assert.match(await page.locator('.sc-q .mark, .sc-q .hand').first().innerText(), /\d\.\d/)
+      assert.ok((await page.locator('.ma .words').innerText()).includes('In my college project'), 'the answer')
+      assert.match(await page.locator('.sc-q .score-figure').first().innerText(), /\d\.\d/)
       await page.getByRole('heading', { name: 'What to fix' }).waitFor()
     }
     await seen()
@@ -937,7 +937,7 @@ const journeys = {
     await page.getByRole('link', { name: 'Go to dashboard' }).click()
     await s.button('Discard').click()
     await s.button('Discard').click()
-    await page.getByText('Your answer sheet is blank').waitFor()
+    await page.getByText('No interviews yet').waitFor()
     assert.equal(await page.getByText('Your redo is still').count(), 0)
   },
   'a mark is questioned: raised, kept, and found again': async (s) => {
@@ -965,7 +965,7 @@ const journeys = {
     assert.match(await page.evaluate(() => document.activeElement.innerText), /^Checklist/)
     const labels = await items.filter({ has: page.locator('.rv-open') }).locator('.ck-line b').allInnerTexts()
     assert.ok(labels.length >= 2, `two marks to question: ${labels}`)
-    const before = await q.locator('.sc-q-head .hand').innerText()
+    const before = await q.locator('.sc-q-head .score-figure').innerText()
     // An error keeps the choice and the focus.
     const first = await ask(labels[0])
     await first.gate.fail()
@@ -974,19 +974,35 @@ const journeys = {
     await s.mode({ review: 'raise' })
     await page.keyboard.press('Enter')
     await first.item.getByText('Mark raised').waitFor()
-    assert.ok(Number(await q.locator('.sc-q-head .hand').innerText()) > Number(before), 'the score went up')
+    assert.ok(Number(await q.locator('.sc-q-head .score-figure').innerText()) > Number(before), 'the score went up')
     await s.mode({ review: 'keep' })
     const second = await ask(labels[1])
     await second.gate.open()
     await second.item.getByText('It stays the same').waitFor()
     assert.equal(await q.getByText('already questioned').count(), 0)
     const { overall_score } = (await s.history('u1')).find(r => r.id === id)
-    assert.equal(await page.locator('.sc-score .hand').innerText(), overall_score.toFixed(1))
+    assert.equal(await page.locator('.sc-score .score-figure').innerText(), overall_score.toFixed(1))
     await page.reload()
     await s.scorecard()
     await q.getByRole('button', { name: 'See marked answer' }).click()
     await q.getByText('Mark raised').waitFor() // the checklist is open by itself
     await q.getByText('It stays the same').waitFor()
+  },
+  'a quote in the checklist lights up its words in the answer': async (s) => {
+    const { page } = s
+    const { id } = (await s.history('u1'))[0]
+    const q = page.locator('#question-4')
+    await page.goto(`${WEB}/scorecard/${id}`)
+    await s.scorecard()
+    await q.getByRole('button', { name: 'See marked answer' }).click()
+    const quote = q.locator('.ck-quote', { hasText: 'We made an app for our college fest' }).first()
+    await quote.click()
+    assert.deepEqual(await q.locator('.words mark').allInnerTexts(), ['We made an app for our college fest'])
+    assert.ok(await q.locator('.words mark').isVisible())
+    await quote.click() // off again: the marker's own notes are back
+    assert.equal(await quote.getAttribute('aria-pressed'), 'false')
+    assert.equal(await q.locator('.words .lit').count(), 0)
+    assert.ok(await q.locator('.words mark').count())
   },
   'two tabs question the same mark: the second sees the first decision': async (s) => {
     const { page } = s
