@@ -34,6 +34,8 @@ Out: `{"text": "...", "duration": 42.3}`. Silence gives `text: ""`, never invent
 In: `question, answer, job_description, difficulty, interview_type, question_type, skill, what_to_look_for, ideal_points[], answer_duration (seconds or null), typed (bool)`, and optional `follow_up {question, answer}`, `company_name`, `company_about` (the last two only for `question_type: "company"`)
 Out: a **result**:
 `{status: answered|not_answered, question_type, skill, final_score 0-10, answer_quality, rubric[{id,label,weight,mark 0-2,status missing|partial|present,evidence,note,verified}], strengths[{quote,why}], fixes[{quote,issue,fix}], where_you_are, next_step, improved_answer, delivery{words,duration_sec,wpm,filler_count,filler_words,typed,tips[]}}`
+- `fixes[].fix` never holds a story, number or name the student didn't give: a tip that does is replaced by a fixed one, or gets [brackets].
+- `improved_answer`: a sentence about the student that they mostly didn't say comes back as `[only if true: ...]`. When the answer holds nothing of their own (behavioral, intro, company), it is a fixed outline with [brackets].
 - `follow_up`: both answers are marked together against one checklist, so the follow-up counts. Quotes can come from either. A blank follow-up answer is ignored. `delivery` is about the first answer only.
 - `company` questions add `company_check[{quote, page_quote, verdict matches|differs|not_on_page}]`: things the student said about the company, compared with the pasted page. `differs` and `matches` always carry real words from both sides. Empty without `company_about`.
 

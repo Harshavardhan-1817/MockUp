@@ -501,15 +501,15 @@ def fake_evaluation(prompt: str) -> dict:
             "evidence": _quote(hits[0]) if mark else "", "mark": mark,
         }
     strong = [(k, v) for k, v in items.items() if v["mark"] == 2]
-    weak = [(label, items[item_id]) for item_id, label in rubric if items[item_id]["mark"] < 2]
+    weak = [(item_id, label, items[item_id]) for item_id, label in rubric if items[item_id]["mark"] < 2]
     return {
         "company_check": fake_company_check(sentences, page) if page else [],
         "items": items,
         "strengths": [{"quote": v["evidence"], "why": f"This gives the interviewer something concrete ({k.replace('_', ' ')})."}
                       for k, v in strong[:2]],
-        "fixes": [{"quote": v["evidence"], "issue": f"{label} is {'thin' if v['mark'] else 'missing'}.",
+        "fixes": [{"item": k, "quote": v["evidence"], "issue": f"{label} is {'thin' if v['mark'] else 'missing'}.",
                    "fix": f"Add one sentence that covers it: {label.lower()}, using a detail from this same example."}
-                  for label, v in weak[:2]],
+                  for k, label, v in weak[:2]],
         "where_you_are": ("This would hold an interviewer's attention." if long_enough
                           else "The idea is there, but an interviewer would want more detail."),
         "next_step": "Say the result first, then explain how you got there.",

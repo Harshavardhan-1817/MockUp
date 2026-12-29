@@ -24,6 +24,7 @@ from dotenv import load_dotenv
 from langchain_groq import ChatGroq
 
 from app.llm_json import invoke_json
+from app.unsaid import mark_unsaid, outline, safe_tip
 from app.words import normalize, raw_words, words
 
 load_dotenv()
@@ -477,6 +478,22 @@ def remove_invented_facts(improved: str, answer: str, known: str = "", strict_na
     return "".join(parts)
 
 
+# "In two sentences" is advice, not a fact about the student.
+ADVICE_COUNT = re.compile(r"(\b\w+(?: (?:short|clear|simple|concrete|specific|more))? "
+                          r"(?:sentences?|steps?|parts?|points?|examples?|reasons?|options?|words)\b)", re.IGNORECASE)
+PERCENT = re.compile(r"\d+(?:[.,]\d+)*\s?(?:%|percent\b)")
+
+
+def checked_fix(fix: str, item_id: str, q_type: str, answer: str, known: str) -> str:
+    """The AI's tip without facts the student never gave: no story of its own, numbers and names as [brackets]."""
+    fix = safe_tip(fix, item_id, f"{answer} {known}")
+    if q_type == "technical":  # numbers and names can be the subject itself, such as O(1) or B-tree
+        said = {w.key for w in words(answer)}
+        return PERCENT.sub(lambda m: m.group() if {w.key for w in words(m.group())} <= said else "[your number]", fix)
+    return "".join(part if i % 2 else remove_invented_facts(part, answer, known=known)
+                   for i, part in enumerate(ADVICE_COUNT.split(fix)))
+
+
 def find_in_answers(quote: str, answers: list, min_words: int = MIN_QUOTE_WORDS) -> str:
     """find_quote in the first answer that has the quote. Never across two answers."""
     return next((said for said in (find_quote(quote, a, min_words) for a in answers) if said), "")
@@ -692,13 +709,16 @@ FEEDBACK RULES (this is for a student who wants to improve):
 - "strengths": 0-2 items. Only real strengths, each with an exact quote. Empty list if there are none.
 - "fixes": the 2 changes that would raise this answer's score the most, most important first.
   "quote" = the exact words from the answer the fix is about, or "" if it's about something missing.
-  "issue" = what's wrong in plain words. "fix" = exactly what to say instead, specific to THEIR story/topic (not generic advice like "use STAR").
+  "issue" = what's wrong in plain words. "fix" = an instruction to the student (start with a verb) that is specific to THEIR story/topic, not generic advice like "use STAR".
+  Never write a sample sentence with facts, results, awards or feedback they did not mention: ask for them, e.g. "Say what
+  the judges or users told you about it". "item" = the id of the rubric item it helps most.
 - "where_you_are": 1-2 sentences, plain and encouraging, on how this answer would land with a real interviewer.
 - "next_step": one concrete thing to do next time they answer a question like this.
 - "improved_answer": rewrite THEIR answer in first person, under 150 words, keeping their example and facts.
   Use ONLY facts the candidate said. Any project name, tool, technology, number, percentage, user count or result
   they did NOT say must be a placeholder in square brackets, e.g. [your result, like "cut load time from 4s to 1s"].
-  Never make up a project name, tech stack or metric. If the answer has too little content to rewrite, give a short
+  Never make up a project name, tech stack or metric. Never add an event they did not tell: no meeting, person, feedback,
+  award, deadline met or lesson learned. Use a placeholder for it, e.g. [what came out of it]. If the answer has too little content to rewrite, give a short
   fill-in-the-blanks outline in first person instead (e.g. "I built [project] to solve [problem]. I used [tools]...").
   Plain text only, no markdown. For technical questions, correct any technical errors.
 
@@ -708,7 +728,7 @@ Return ONLY valid JSON:
     {", ".join(f'"{r[0]}": {{"note": "", "evidence": "", "mark": 0}}' for r in rubric)}
   }},
   "strengths": [{{"quote": "", "why": ""}}],
-  "fixes": [{{"quote": "", "issue": "", "fix": ""}}],
+  "fixes": [{{"item": "", "quote": "", "issue": "", "fix": ""}}],
   "where_you_are": "",
   "next_step": "",
   "improved_answer": ""{company_json}
@@ -727,11 +747,12 @@ Return ONLY valid JSON:
     def own_words(item) -> str:
         return find_in_answers(str(item.get("quote") or ""), answers, min_words)
 
-    marks = {}
+    marks, ai_marks = {}, {}
     rubric_out = []
     for item_id, label, weight, *_ in rubric:
         raw = items[item_id]
         mark = max(0, min(2, int(raw["mark"])))
+        ai_marks[item_id] = mark
         evidence = str(raw.get("evidence") or "").strip()
         said = find_in_answers(evidence, answers, min_words)
         note = str(raw.get("note") or "")
@@ -756,14 +777,20 @@ Return ONLY valid JSON:
 
     score = score_from_marks(rubric, marks)
 
+    known = f"{question} {skill} {follow_up_question} {company_name}"
     strengths = [
         {"quote": own_words(s), "why": str(s.get("why") or "")}
         for s in dicts(data.get("strengths")) if own_words(s)
     ][:2]
     fixes = [
-        {"quote": own_words(f), "issue": str(f.get("issue") or ""), "fix": str(f.get("fix") or "")}
+        {"quote": own_words(f), "issue": str(f.get("issue") or ""), "fix": checked_fix(
+            str(f.get("fix") or ""), str(f.get("item") or ""), q_type, everything_said, known)}
         for f in dicts(data.get("fixes"))
     ][:2]
+
+    improved = outline(q_type, ai_marks) or mark_unsaid(
+        remove_invented_facts(str(data.get("improved_answer") or ""), everything_said, known=known, strict_names=q_type != "technical"),
+        everything_said, known, technical=q_type == "technical")
 
     return {
         "status": "answered",
@@ -776,9 +803,7 @@ Return ONLY valid JSON:
         "fixes": fixes,
         "where_you_are": str(data.get("where_you_are") or ""),
         "next_step": str(data.get("next_step") or ""),
-        "improved_answer": remove_invented_facts(
-            str(data.get("improved_answer") or ""), everything_said,
-            known=f"{question} {skill} {follow_up_question} {company_name}", strict_names=q_type != "technical"),
+        "improved_answer": improved,
         "delivery": delivery,
         **({"company_check": check_company_facts(
             data.get("company_check"), answers, about, whole_page=shorten_about(about, answers) == about,

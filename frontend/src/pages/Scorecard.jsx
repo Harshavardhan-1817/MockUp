@@ -3,7 +3,8 @@ import { flushSync } from 'react-dom'
 import { Link, useBlocker, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../lib/api'
 import { latestOf, nextToRedo, noteEarlier, redoLaunch, weakestQuestion, withReview, withStoredRedo, withSummary, withUnstoredRedo } from '../lib/attempts'
-import { TYPE_LABELS, LEVEL_NAMES, SUPPORT_NAMES, levelFor } from '../lib/levels'
+import { TYPE_LABELS, LEVEL_NAMES, SUPPORT_NAMES } from '../lib/levels'
+import { howToMoveUp } from '../lib/points'
 import { errorText, interviewTitle, overallScore, prefillFrom, readResult, readResults, readSession, shortDate } from '../lib/results'
 import { clearSession, redoSeen } from '../lib/session'
 import { useRedo } from '../lib/useRedo'
@@ -176,7 +177,6 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
   const session = readSession(interview)
   const results = readResults(interview)
   const score = overallScore(interview)
-  const level = levelFor(score)
   const answered = results.filter(r => r.status !== 'not_answered').length
   const unscored = results.filter(r => r.status === 'not_scored').length
   const olderMarking = results.some(r => r.status === 'answered' && !r.rubric.length)
@@ -245,7 +245,7 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
 
       <section className="sc-next" aria-label="Your result">
         {score === null && results.length > 0 && <p>We couldn’t score this interview. Your answers are below, and it doesn’t count towards your average.</p>}
-        {score !== null && <p><b>{score >= 7 ? 'How to stay there.' : 'How to move up.'}</b> {level.next}</p>}
+        {score !== null && <p><b>{score >= 7 ? 'How to go higher.' : 'How to move up.'}</b> {howToMoveUp(results, score)}</p>}
         {results.length > 0 && <p>You answered {answered} of {results.length} {results.length === 1 ? 'question' : 'questions'}.
           {unscored > 0 && score !== null && ` We couldn’t score ${unscored} of them, so ${unscored === 1 ? 'it is' : 'they are'} left out of the score.`}</p>}
         {anyRedo && score !== null && <p>Your overall score is the average of your first tries. Redos don’t change it.</p>}
