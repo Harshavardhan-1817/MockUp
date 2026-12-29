@@ -1147,6 +1147,8 @@ const journeys = {
     await page.getByText("Reading in your browser's voice").waitFor()
     await page.getByText('Your turn').waitFor()
     assert.ok((await page.evaluate(() => window.said)).length > 0, 'the browser read question 3')
+    await page.getByText('voices aren\'t available right now').waitFor()
+    assert.equal(await page.getByLabel("Interviewer's voice").count(), 0, 'no choice that changes nothing')
     const before = asked.length
     await s.button('Replay').click()
     await page.getByText('Your turn').waitFor()
