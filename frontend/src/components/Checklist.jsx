@@ -18,12 +18,13 @@ export function StatusIcon({ status }) {
 }
 
 /** The marking checklist: one line per item with its status and the marker's note. `lost` = the points each one cost. `children(item)` adds something below an item.
-    `canLight(item)` = its words are in the answer on this page: then the quote is a button, `lit` is the item whose words are lit. */
-export function Checklist({ items, lost, canLight, lit, onLight, children }) {
+    `placesOf(item)` = in how many places its words stand in the answer on this page: then the quote is a button, `lit` is the item whose words are lit. */
+export function Checklist({ items, lost, placesOf, lit, onLight, children }) {
   return (
     <ul className="ck">
       {items.map((item, i) => {
         const key = STATUS[item.status] ? item.status : 'missing'
+        const places = placesOf?.(item) || 0
         const quote = item.evidence && <>You said: “{item.evidence.replace(/\n+/g, ' … ')}”</>
         return (
           <li key={item.id || i} className={`ck-${key}`}>
@@ -31,8 +32,8 @@ export function Checklist({ items, lost, canLight, lit, onLight, children }) {
             <div>
               <p className="ck-line"><b>{item.label}</b> <span>{STATUS[key].text}{lost?.[i] >= 0.05 && `, −${lost[i].toFixed(1)}`}{lost?.[i] >= 0.05 && <span className="sr-only"> points</span>}</span></p>
               {item.note && <p className="ck-note">{item.note}</p>}
-              {quote && (canLight?.(item)
-                ? <button type="button" className="ck-note ck-quote" aria-pressed={lit === item} onClick={() => onLight(lit === item ? null : item)}>{quote} <span>{lit === item ? 'Shown in the answer' : 'Show in the answer'}</span></button>
+              {quote && (places
+                ? <button type="button" className="ck-note ck-quote" aria-pressed={lit === item} onClick={() => onLight(lit === item ? null : item)}>{quote} <span>{lit === item ? places > 1 ? `Shown in ${places} places` : 'Shown in the answer' : 'Show in the answer'}</span></button>
                 : <p className="ck-note">{quote}</p>)}
               {children?.(item)}
             </div>

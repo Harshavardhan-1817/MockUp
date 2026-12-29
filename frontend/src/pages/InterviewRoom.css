@@ -46,6 +46,10 @@
 .rm-cam video ~ .rm-tool { position: absolute; top: 10px; right: 10px; width: 44px; padding: 0; border: 0; background: rgb(12 14 18 / .72); }
 .rm-cam video ~ p { position: absolute; inset: auto 0 0; display: flex; align-items: center; gap: 10px; padding: 26px 14px 14px; text-align: left; font-size: .84rem; line-height: 1.3; color: #fff; background: linear-gradient(transparent, rgb(12 14 18 / .85) 55%); }
 .rm-cam-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+/* a problem is shown whole, whatever the height of the window */
+.rm-main:has(.is-error) .rm-call { height: auto; }
+.rm-main:has(.is-error) .rm-tile { min-height: 150px; }
+.rm-main:has(.is-error) .rm-tile .orb { height: 150px; }
 /* the question needs the height more than an explanation does */
 .rm-main:has(.is-writing) .rm-cam.is-off p { display: none; }
 
@@ -164,16 +168,15 @@
   .rm-cam.is-off .rm-tool span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .rm-cam video ~ .rm-tool { top: auto; bottom: 0; right: 0; background: none; }
   .rm-cam video ~ .rm-tool .rm-icon { box-sizing: content-box; padding: 6px; border-radius: 99px; background: rgb(12 14 18 / .72); }
-  .rm-call:has(.is-error) { height: auto; grid-template-columns: minmax(0, 1fr); }
-  .rm-call:has(.is-error) .rm-tile { height: 96px; }
+  /* below the answer, so that it never pushes the question out of view */
+  .rm-main:has(.is-error) .rm-call { order: 1; grid-template-columns: minmax(0, 1fr); margin: 12px 0; }
+  .rm-main:has(.is-error) .rm-tile { display: none; }
   .rm-cam.is-error { padding: 12px 14px; }
   .rm-cam.is-error p { display: block; }
   /* while answering, the interviewer steps back */
-  .rm-main:has(.is-compact) .rm-call { height: 60px; }
+  .rm-main:has(.is-compact):not(:has(.is-error)) .rm-call { height: 60px; }
   .rm-main:has(.is-compact) .rm-tag { display: none; }
   .rm-main:has(.is-compact) .rm-cam.is-off { padding: 0; }
-  .rm-main:has(.is-compact) .rm-call:has(.is-error) { height: auto; }
-  .rm-main:has(.is-compact) .rm-call:has(.is-error) .rm-tile { display: none; }
   .rm-main:has(.is-writing) .rm-call { display: none; }
 
   .rm-ask { margin-top: 14px; }
@@ -189,7 +192,7 @@
   .rm-list-state { grid-column: 2; }
 
   /* the main action stays under the thumb */
-  .rm-dock { margin: auto -16px 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); gap: 8px; }
+  .rm-dock { order: 2; margin: auto -16px 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); gap: 8px; }
   .rm-finish .rm-dock { border-top: 1px solid var(--rule); }
   .rm-dock:empty { display: none; }
   .rm-dock .btn-primary { width: 100%; }

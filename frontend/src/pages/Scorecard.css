@@ -77,6 +77,8 @@
 .sc-checklist { scroll-margin-top: 88px; }
 .sc-words { display: grid; gap: 20px; align-content: start; min-width: 0; }
 .sc-words .lit { scroll-margin: 96px 0 40px; }
+/* on a phone the lit words can be far above the line that was pressed */
+.sc-back { position: sticky; bottom: 16px; justify-self: center; background: var(--ink); color: #fff; }
 .sc-panes { display: grid; gap: 20px; }
 .sc-panes > * { min-width: 0; }
 .sc-panes > .sc-checklist { padding: 6px 18px 10px; background: #fafbfc; border: 1px solid var(--rule); border-radius: var(--r); }
@@ -106,6 +108,7 @@
 
 @media (min-width: 900px) {
   .sc-head { grid-template-columns: 1fr 1fr; }
+  .sc-back { display: none; }
   .sc-panes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 40px; }
   /* stays in view, so the words light up next to the line that was pressed */
   .sc-panes > .sc-words { position: sticky; top: 96px; align-self: start; max-height: calc(100vh - 116px); overflow-y: auto; padding: 4px; margin: -4px; }
@@ -133,6 +136,8 @@
   .sc-q { display: block; padding: 18px 0; border: 0; border-top: 1px solid var(--rule-strong); border-radius: 0; }
   .sc-head { grid-template-columns: 1fr 1fr; }
   .sc-bar { height: 130px; }
+  .sc-grid { gap: 3px; }
+  .sc-bar-name { font-size: 8pt; }
   .score-lg .score-figure { font-size: 72pt; }
   .sc-panes { display: block; }
   .sc-panes > .sc-words { position: static; max-height: none; overflow: visible; }

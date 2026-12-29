@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { attemptName, attemptsOf, latestOf, MAX_REDOS, redosUsed } from '../lib/attempts'
 import { TYPE_LABELS } from '../lib/levels'
@@ -112,7 +112,7 @@ export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggl
 /** The marked answer of one attempt. The newest one's line and first fix are already shown above it. `review(item)` adds to a checklist item. */
 export function Attempt({ a, company, isNewest, review, checklistId }) {
   const [lit, setLit] = useState(null) // the label of the checklist item whose words are lit in the answer
-  const wordsRef = useRef(null)
+  const panesRef = useRef(null)
   const covered = a.rubric.filter(i => i.status === 'present').length
   const blank = a.status === 'not_answered'
   const good = goodOf(a)
@@ -120,22 +120,33 @@ export function Attempt({ a, company, isNewest, review, checklistId }) {
   const markup = markUp([a.answer, a.follow_up?.answer], { strengths: good, fixes })
   const noteFor = (i) => markup.notes.find(m => m.kind === 'fix' && m.index === i)
   const nextStep = a.next_step || a.old.tip
-  const canShow = useMemo(() => new Set(a.rubric.filter(i => lightUp([a.answer, a.follow_up?.answer], i.evidence).notes.length)), [a])
+  const places = useMemo(() => new Map(a.rubric.map(i => [i, lightUp([a.answer, a.follow_up?.answer], i.evidence).notes.length])), [a])
   // The same item can come back as a new object, after a questioned mark.
-  const litItem = lit && [...canShow].find(i => i.label === lit)
+  const litItem = lit && a.rubric.find(i => i.label === lit && places.get(i))
   const evidence = litItem?.evidence
   const light = (item) => {
     flushSync(() => setLit(item?.label ?? null))
-    if (item) wordsRef.current.querySelector('.lit')?.scrollIntoView({ block: 'nearest', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+    if (item) panesRef.current.querySelector('.lit')?.scrollIntoView({ block: 'nearest', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
   }
+  const backToLine = () => {
+    const line = panesRef.current.querySelector('.ck-quote[aria-pressed="true"]')
+    line.focus({ preventScroll: true })
+    line.scrollIntoView({ block: 'center' })
+  }
+  // On paper the marker's own notes and numbers belong together.
+  useEffect(() => {
+    const clear = () => flushSync(() => setLit(null))
+    window.addEventListener('beforeprint', clear)
+    return () => window.removeEventListener('beforeprint', clear)
+  }, [])
   const hasChecklist = a.rubric.length > 0 && !blank
   const listed = fixes.map((f, i) => ({ f, note: noteFor(i) })).slice(isNewest ? 1 : 0)
 
   return (
     <>
       {!isNewest && lineOf(a) && <p>{lineOf(a)}</p>}
-      <div className={hasChecklist ? 'sc-panes' : undefined}>
-        <div className="sc-words" ref={wordsRef}>
+      <div className={hasChecklist ? 'sc-panes' : undefined} ref={panesRef}>
+        <div className="sc-words">
           {a.answer
             ? <MarkedAnswer text={a.answer} evidence={evidence} segments={markup.parts[0]} notes={markup.notes.filter(m => m.part === 0)} strengths={good} fixes={fixes} />
             : !blank && <p className="hint">The words of this answer weren’t saved.</p>}
@@ -148,11 +159,12 @@ export function Attempt({ a, company, isNewest, review, checklistId }) {
             </section>
           )}
           {(a.answer || a.follow_up?.answer) && <LooseNotes strengths={good} notes={markup.notes} />}
+          {evidence && <button className="btn sc-back no-print" onClick={backToLine}>Back to the checklist</button>}
         </div>
         {hasChecklist && (
           <details id={checklistId} className="sc-checklist" open>
             <summary>Checklist <span>{covered} of {a.rubric.length} fully covered</span></summary>
-            <Checklist items={a.rubric} lost={lostPoints(a)} canLight={i => canShow.has(i)} lit={litItem} onLight={light}>{review}</Checklist>
+            <Checklist items={a.rubric} lost={lostPoints(a)} placesOf={i => places.get(i)} lit={litItem} onLight={light}>{review}</Checklist>
           </details>
         )}
       </div>

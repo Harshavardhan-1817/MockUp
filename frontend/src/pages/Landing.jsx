@@ -143,8 +143,9 @@ function Sample() {
           <h3>Score for this answer</h3>
           <LevelChip score={SAMPLE_SCORE} />
           <ScoreMark score={SAMPLE_SCORE} />
+          <span aria-hidden="true">out of 10</span>
         </div>
-        <Checklist items={SAMPLE_CHECKLIST} lost={SAMPLE_LOST} canLight={i => !!i.evidence} lit={lit} onLight={setLit} />
+        <Checklist items={SAMPLE_CHECKLIST} lost={SAMPLE_LOST} placesOf={i => (i.evidence ? 1 : 0)} lit={lit} onLight={setLit} />
       </div>
     </figure>
   )

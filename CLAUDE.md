@@ -10,7 +10,7 @@ AI mock interviews for students. React + Vite frontend (Vercel), FastAPI backend
 
 ## Where things are
 - `docs/API.md`: the contract between frontend and backend. Update it first.
-- `frontend/src/index.css`: colours, type and shared classes. `components/ui.jsx`: shared parts.
+- `frontend/src/index.css`: colours, type and shared classes. `components/ui.jsx`: shared parts. `components/Orb.jsx`: the glass ball that is the interviewer.
 - `backend/app/followup.py`: follow-up questions. `resume.py`: PDF resume to text; it runs `pdf_text.py` in a separate process with a memory limit.
 - `.claude/agents/` and `/ship`: the orchestrator, worker, verifier, judge and memory workflow.
 
@@ -39,3 +39,4 @@ AI mock interviews for students. React + Vite frontend (Vercel), FastAPI backend
 - Make uploads wait for their turn before reading the file, without holding a worker thread: the free server has 512 MB, and waiting requests blocked every thread.
 - Accept slightly wrong AI JSON shapes and keep the valid parts: an object instead of a list gave a 500 and lost valid marks.
 - Test uploads with files made by real programs, compare with literal expected values, and leave the app before a test changes its localStorage: hand-made PDFs passed while Hindi PDFs from Chrome and LibreOffice came out garbled, a broken helper compared None with None, and the running app sometimes saved over the test's data.
+- Never put a message in a box with a fixed height, and test every error state at each window size: the camera error and its "Go without" button were cut off in the camera tile.

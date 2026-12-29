@@ -21,6 +21,7 @@
 .lp-marks { padding: clamp(18px, 2.4vw, 32px); background: #fafbfc; }
 .lp-total { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding-bottom: 12px; }
 .lp-total .score { margin-left: auto; }
+.lp-total > span:last-child { color: var(--ink-3); font-size: .92rem; }
 
 .lp-split { display: grid; gap: 40px; padding-top: clamp(56px, 7vw, 100px); padding-bottom: clamp(56px, 7vw, 100px); }
 .lp-text h2 { margin-bottom: 24px; }

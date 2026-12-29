@@ -863,7 +863,7 @@ function Camera() {
       ) : (
         <>
           <video ref={videoRef} autoPlay muted playsInline aria-label="Your camera" />
-          <button className="btn rm-tool" onClick={() => choose(false)} aria-label="Turn off camera"><Icon name="camera" /></button>
+          <button className="btn rm-tool" onClick={() => choose(false)} aria-label="Turn off camera" title="Turn off camera"><Icon name="cameraOff" /></button>
           <p><span className="rm-tag" aria-hidden="true">You</span> Only you see this. It isn&apos;t recorded or scored.</p>
         </>
       )}
@@ -960,6 +960,7 @@ const ICONS = {
   speaker: <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11" />,
   muted: <path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM16 9.5l5 5M21 9.5l-5 5" />,
   camera: <><rect x="2.5" y="6.5" width="13" height="11" rx="2" /><path d="M15.5 11l6-3.5v9l-6-3.5" /></>,
+  cameraOff: <path d="M10.5 6.5h3a2 2 0 0 1 2 2V11l6-3.5v9l-3-1.8M15 17a2 2 0 0 1-1.5.5h-9a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2H5M3 3l18 18" />,
   tick: <path d="M5 12.5l4.5 4.5L19 7" />,
 }
 
