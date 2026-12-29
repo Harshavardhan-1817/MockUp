@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { attemptName, attemptsOf, latestOf, MAX_REDOS, redosUsed } from '../lib/attempts'
 import { TYPE_LABELS } from '../lib/levels'
-import { markUp } from '../lib/markup'
+import { lightUp, markUp } from '../lib/markup'
 import { costliest, lostPoints } from '../lib/points'
 import { AttemptScores, AttemptSwitch, BeforeAfter } from './Attempts'
 import { Checklist } from './Checklist'
@@ -25,7 +25,7 @@ function lineOf(a) {
 }
 
 /** One question: the score, one line and the first fix. The marked answer opens on demand. `pending` = its redo that is not finished, see useRedo. */
-export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggle, fresh, next, alone, onNext, onRedo, onReview, pending, weakest }) {
+export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggle, fresh, next, alone, onNext, onRedo, onReview, pending }) {
   const latest = latestOf(r)
   const newest = latest.attempt || 0
   const [picked, setPicked] = useState(null)
@@ -92,7 +92,7 @@ export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggl
         {attemptsOf(r).map(a => (
           <div key={a.attempt} className="sc-attempt" hidden={a.attempt !== shown}>
             {redone && <h4 className="print-only">{attemptName(a.attempt)}, {a.final_score === null ? 'not scored' : `${a.final_score.toFixed(1)} out of 10`}</h4>}
-            <Attempt a={a} company={company} isNewest={a.attempt === newest} checklistId={`checklist-${n}-${a.attempt}`} checklistOpen={weakest && a.attempt === newest} review={(item) => {
+            <Attempt a={a} company={company} isNewest={a.attempt === newest} checklistId={`checklist-${n}-${a.attempt}`} review={(item) => {
               if (!item.id || a.status !== 'answered') return null
               const review = a.reviews.find(v => v.item_id === item.id)
               // An attempt that is not on the account can't be looked at by the server.
@@ -110,8 +110,9 @@ export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggl
 }
 
 /** The marked answer of one attempt. The newest one's line and first fix are already shown above it. `review(item)` adds to a checklist item. */
-export function Attempt({ a, company, isNewest, review, checklistId, checklistOpen }) {
-  const [opened, setOpened] = useState(null) // the student's choice; until then it is open when it holds a reply
+export function Attempt({ a, company, isNewest, review, checklistId }) {
+  const [lit, setLit] = useState(null) // the label of the checklist item whose words are lit in the answer
+  const panesRef = useRef(null)
   const covered = a.rubric.filter(i => i.status === 'present').length
   const blank = a.status === 'not_answered'
   const good = goodOf(a)
@@ -119,23 +120,54 @@ export function Attempt({ a, company, isNewest, review, checklistId, checklistOp
   const markup = markUp([a.answer, a.follow_up?.answer], { strengths: good, fixes })
   const noteFor = (i) => markup.notes.find(m => m.kind === 'fix' && m.index === i)
   const nextStep = a.next_step || a.old.tip
+  const places = useMemo(() => new Map(a.rubric.map(i => [i, lightUp([a.answer, a.follow_up?.answer], i.evidence).notes.length])), [a])
+  // The same item can come back as a new object, after a questioned mark.
+  const litItem = lit && a.rubric.find(i => i.label === lit && places.get(i))
+  const evidence = litItem?.evidence
+  const light = (item) => {
+    flushSync(() => setLit(item?.label ?? null))
+    if (item) panesRef.current.querySelector('.lit')?.scrollIntoView({ block: 'nearest', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  }
+  const backToLine = () => {
+    const line = panesRef.current.querySelector('.ck-quote[aria-pressed="true"]')
+    line.focus({ preventScroll: true })
+    line.scrollIntoView({ block: 'center' })
+  }
+  // On paper the marker's own notes and numbers belong together.
+  useEffect(() => {
+    const clear = () => flushSync(() => setLit(null))
+    window.addEventListener('beforeprint', clear)
+    return () => window.removeEventListener('beforeprint', clear)
+  }, [])
+  const hasChecklist = a.rubric.length > 0 && !blank
   const listed = fixes.map((f, i) => ({ f, note: noteFor(i) })).slice(isNewest ? 1 : 0)
 
   return (
     <>
       {!isNewest && lineOf(a) && <p>{lineOf(a)}</p>}
-      {a.answer
-        ? <MarkedAnswer segments={markup.parts[0]} notes={markup.notes.filter(m => m.part === 0)} strengths={good} fixes={fixes} />
-        : !blank && <p className="hint">The words of this answer weren’t saved.</p>}
-      {a.follow_up && (
-        <section className="sc-follow" aria-label="Follow-up question">
-          <h4>Follow-up: {a.follow_up.question}</h4>
-          {a.follow_up.answer
-            ? <MarkedAnswer segments={markup.parts[1]} notes={markup.notes.filter(m => m.part === 1)} strengths={good} fixes={fixes} />
-            : <p className="hint">You skipped this one. That doesn’t lower your score.</p>}
-        </section>
-      )}
-      {(a.answer || a.follow_up?.answer) && <LooseNotes strengths={good} notes={markup.notes} />}
+      <div className={hasChecklist ? 'sc-panes' : undefined} ref={panesRef}>
+        <div className="sc-words">
+          {a.answer
+            ? <MarkedAnswer text={a.answer} evidence={evidence} segments={markup.parts[0]} notes={markup.notes.filter(m => m.part === 0)} strengths={good} fixes={fixes} />
+            : !blank && <p className="hint">The words of this answer weren’t saved.</p>}
+          {a.follow_up && (
+            <section className="sc-follow" aria-label="Follow-up question">
+              <h4>Follow-up: {a.follow_up.question}</h4>
+              {a.follow_up.answer
+                ? <MarkedAnswer text={a.follow_up.answer} evidence={evidence} segments={markup.parts[1]} notes={markup.notes.filter(m => m.part === 1)} strengths={good} fixes={fixes} />
+                : <p className="hint">You skipped this one. That doesn’t lower your score.</p>}
+            </section>
+          )}
+          {(a.answer || a.follow_up?.answer) && <LooseNotes strengths={good} notes={markup.notes} />}
+          {evidence && <button className="btn sc-back no-print" onClick={backToLine}>Back to the checklist</button>}
+        </div>
+        {hasChecklist && (
+          <details id={checklistId} className="sc-checklist" open>
+            <summary>Checklist <span>{covered} of {a.rubric.length} fully covered</span></summary>
+            <Checklist items={a.rubric} lost={lostPoints(a)} placesOf={i => places.get(i)} lit={litItem} onLight={light}>{review}</Checklist>
+          </details>
+        )}
+      </div>
       {!a.answer && !a.follow_up?.answer && !blank && good.map((s, i) => s.why && <p key={i}><b>Good.</b> {s.why}</p>)}
 
       {listed.length > 0 && (
@@ -156,12 +188,6 @@ export function Attempt({ a, company, isNewest, review, checklistId, checklistOp
       {a.hints_used > 0 && <p className="hint">You used {a.hints_used} {a.hints_used === 1 ? 'hint' : 'hints'} on this question. Hints don’t change your score.</p>}
 
       <div className="sc-more">
-        {a.rubric.length > 0 && !blank && (
-          <details id={checklistId} className="sc-checklist" open={opened ?? (checklistOpen || a.reviews.length > 0)} onToggle={e => setOpened(e.currentTarget.open)}>
-            <summary>Checklist <span>{covered} of {a.rubric.length} fully covered</span></summary>
-            <Checklist items={a.rubric} lost={lostPoints(a)}>{review}</Checklist>
-          </details>
-        )}
         {blank && a.rubric.length > 0 && (
           <details>
             <summary>What a good answer covers</summary>

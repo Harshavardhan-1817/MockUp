@@ -1,13 +1,22 @@
 .ck { list-style: none; }
-.ck li { display: flex; gap: 12px; padding: 11px 0; border-top: 1px solid var(--rule); break-inside: avoid; }
+.ck li { display: flex; gap: 14px; padding: 13px 0; border-top: 1px solid var(--rule); break-inside: avoid; }
 .ck li:first-child { border-top: 0; }
 .ck svg { width: 20px; height: 20px; flex-shrink: 0; margin-top: 2px; }
+.ck .ring { width: 24px; height: 24px; margin-top: 0; }
+.ring circle { fill: none; stroke-width: 4; }
+.ring-track { stroke: #d5d8de; }
+.ring-part { stroke: var(--blue); }
 .ck path { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .ck li > div { min-width: 0; flex: 1; }
 .ck-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
 .ck-line span { font-size: .9rem; font-weight: 600; }
 .ck-note { font-size: .94rem; color: var(--ink-2); overflow-wrap: anywhere; }
-.ck-present svg, .ck-present .ck-line span { color: var(--green); }
+.ck-present > svg, .ck-present .ck-line span { color: var(--green); }
 .ck-partial svg, .ck-partial .ck-line span { color: var(--amber); }
 .ck-none svg, .ck-none .ck-line span { color: var(--ink-2); }
 .ck-missing svg, .ck-missing .ck-line span { color: var(--red); }
+.ck-quote { display: block; width: calc(100% + 20px); min-height: 44px; margin: 4px -10px 0; padding: 8px 10px; border: 0; border-radius: 10px; background: none; text-align: left; transition: background .2s; }
+.ck-quote span { color: var(--blue); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
+.ck-quote:hover { background: var(--soft); }
+.ck-quote[aria-pressed='true'] { background: var(--blue-tint); }
+@media print { .ck-quote span { display: none; } }

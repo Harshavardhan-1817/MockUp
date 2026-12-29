@@ -2,19 +2,23 @@ import { useState } from 'react'
 import { supabase } from '../supabase'
 import { authErrorText } from '../lib/authErrors'
 import { useAuthSubmit } from '../lib/useAuthSubmit'
+import { Orb } from './Orb'
 import { Logo } from './ui'
 import '../pages/Auth.css'
 
 export function AuthLayout({ title, children }) {
   return (
     <div className="page au-page">
-      <header className="au-top"><Logo /></header>
-      <main className="au-main">
-        <div className="sheet au-card">
-          <h1>{title}</h1>
-          {children}
-        </div>
-      </main>
+      <div className="au-side">
+        <header className="au-top"><Logo /></header>
+        <main className="au-main">
+          <div className="au-card">
+            <h1>{title}</h1>
+            {children}
+          </div>
+        </main>
+      </div>
+      <div className="au-art" aria-hidden="true"><Orb /></div>
     </div>
   )
 }

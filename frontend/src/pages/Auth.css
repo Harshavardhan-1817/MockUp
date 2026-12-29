@@ -1,21 +1,31 @@
-.au-page { display: flex; flex-direction: column; }
-.au-top { padding: 20px 24px; }
+.au-page { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.au-side { display: flex; flex-direction: column; min-width: 0; }
+.au-art { position: sticky; top: 0; height: 100vh; height: 100dvh; overflow: hidden; background: var(--sky); }
+/* larger than its half of the page, and cut off by it */
+.au-art .orb { position: absolute; left: 10%; top: 50%; width: max(125%, 105vh); transform: translateY(-50%); }
+.au-top { padding: 22px clamp(18px, 4.6vw, 64px); }
 .au-main { flex: 1; display: grid; place-items: center; padding: 8px 16px 72px; }
-.au-card { width: 100%; max-width: 440px; padding: 32px 32px 28px; }
-.au-card h1 { font-size: 1.75rem; margin-bottom: 22px; }
-.au-card h1 + p { margin: -10px 0 22px; color: var(--ink-2); }
+.au-card { width: 100%; max-width: 400px; }
+.au-card h1 { font-size: clamp(2.1rem, 3.4vw, 2.7rem); margin-bottom: 28px; }
+.au-card h1 + p { margin: -14px 0 24px; color: var(--ink-2); }
 .au-or { display: flex; align-items: center; gap: 12px; margin: 20px 0 14px; font-size: .9rem; color: var(--ink-3); }
 .au-or::before, .au-or::after { content: ''; flex: 1; height: 1px; background: var(--rule); }
 .au-error { margin-bottom: 16px; }
 .au-switch { margin-top: 20px; color: var(--ink-2); font-size: .95rem; }
 .au-switch + .au-switch { margin-top: 10px; }
-.au-link { text-align: left; padding: 0; border: 0; background: none; font: inherit; color: var(--pen); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.au-link { text-align: left; padding: 0; border: 0; background: none; font: inherit; color: var(--blue); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .au-wrap { overflow-wrap: anywhere; }
 .au-done { display: grid; gap: 14px; }
 .au-done b { overflow-wrap: anywhere; }
 .au-done .btn { margin-top: 6px; }
-@media (max-width: 480px) {
-  .au-top { padding: 16px; }
-  .au-main { place-items: start center; }
-  .au-card { padding: 24px 20px 22px; }
+.au-card :is(.input, .btn-block) { min-height: 52px; }
+.au-card .btn-block { border-radius: var(--r); }
+.au-card .btn-outline { border: 1.5px solid var(--rule-strong); }
+@media (max-width: 860px) {
+  .au-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .au-art { grid-area: 1 / 1; position: relative; height: 112px; }
+  .au-art .orb { left: 36%; top: 12px; width: 78%; min-width: 280px; transform: none; }
+  .au-side { display: contents; }
+  .au-top { grid-area: 1 / 1; z-index: 1; padding: 18px; }
+  .au-main { place-items: start center; padding: 26px 18px 40px; }
 }

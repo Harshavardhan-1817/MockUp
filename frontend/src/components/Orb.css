@@ -1,0 +1,5 @@
+.orb { position: relative; width: 100%; aspect-ratio: 1; }
+/* the still ball, for browsers without WebGL; the moving one covers it */
+.orb::before { content: ''; position: absolute; inset: 7%; border-radius: 50%; background: radial-gradient(circle at 66% 24%, #ffb08c, #8fc4ff 30%, #1d62f0 58%, #06206b); }
+.orb:has(canvas)::before { display: none; }
+.orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; }

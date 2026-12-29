@@ -1,20 +1,27 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
+import { Orb } from '../components/Orb'
 import { TopBar, LevelChip } from '../components/ui'
 import { ScoreMark } from '../components/ScoreMark'
 import { Checklist } from '../components/Checklist'
+import { LitAnswer } from '../components/MarkedAnswer'
+import { lostPoints } from '../lib/points'
 import './Landing.css'
 
 // The sample's score is worked out with the same weights the app uses for this
 // type of question: 3 + 1.2 + 1.8 + 1.2 + 1.2 + 0 out of 13 = 6.5 out of 10.
 const SAMPLE_SCORE = 6.5
+const SAMPLE_ANSWER = 'In my third year we made a library booking app. Search was slow, so I added an index on the book title. After that it went well and everyone liked it.'
+const STEP = 'I added an index on the book title'
 const SAMPLE_CHECKLIST = [
-  { id: 'a', label: 'Answers the question', status: 'present', note: 'One real problem, and what happened.' },
-  { id: 'b', label: 'Sets up the situation', status: 'partial', note: 'We know the project, but not who used the app.' },
-  { id: 'c', label: 'Your own actions', status: 'partial', note: 'One clear step. How did you find the cause?' },
-  { id: 'd', label: 'Result', status: 'partial', note: '“It went well” is hard to believe without a number.' },
-  { id: 'e', label: 'Specific details', status: 'partial', note: 'The index is a good detail. Name the database too.' },
-  { id: 'f', label: 'What you learned', status: 'missing', note: 'Nothing about what you would do differently.' },
+  { id: 'a', label: 'Answers the question', status: 'present', mark: 2, weight: 3, note: 'One real problem, and what happened.', evidence: `Search was slow, so ${STEP}` },
+  { id: 'b', label: 'Sets up the situation', status: 'partial', mark: 1, weight: 2, note: 'We know the project, but not who used the app.', evidence: 'In my third year we made a library booking app' },
+  { id: 'c', label: 'Your own actions', status: 'partial', mark: 1, weight: 3, note: 'One clear step. How did you find the cause?', evidence: STEP },
+  { id: 'd', label: 'Result', status: 'partial', mark: 1, weight: 2, note: '“It went well” is hard to believe without a number.', evidence: 'it went well and everyone liked it' },
+  { id: 'e', label: 'Specific details', status: 'partial', mark: 1, weight: 2, note: 'The index is a good detail. Name the database too.', evidence: STEP },
+  { id: 'f', label: 'What you learned', status: 'missing', mark: 0, weight: 1, note: 'Nothing about what you would do differently.' },
 ]
+const SAMPLE_LOST = lostPoints({ rubric: SAMPLE_CHECKLIST, final_score: SAMPLE_SCORE, status: 'answered' })
 
 const PAPER = [
   { type: 'Introduction', q: 'Tell me about yourself and why you want this backend role.' },
@@ -44,34 +51,41 @@ export default function Landing({ user }) {
       <main>
         <section className="wrap lp-hero">
           <div className="lp-pitch">
-            <h1>Get your interview answers marked before the real one</h1>
-            <p>Paste a job description. MockUp asks you questions for that job, then hands back your answers with the good parts highlighted and the weak parts underlined.</p>
-            {start}
+            <h1>Meet your interviewer before the day</h1>
+            <p>A spoken practice interview for the job you are applying to, with a score you can check line by line.</p>
+            <div className="lp-start">
+              {start}
+              <a href="#sample" className="btn btn-outline btn-lg">See a marked answer</a>
+            </div>
           </div>
-          <Sample />
+          <Orb className="lp-orb" />
         </section>
 
-        <section className="lp-band">
-          <div className="wrap lp-split">
-            <div className="lp-text">
-              <h2>How the 6.5 was worked out</h2>
-              <p>Every type of question has a fixed checklist. The AI ticks each point as covered, partly covered or missing, and has to quote your own words to give you credit. We check each quote against your answer, and an invented one earns nothing.</p>
-              <p>The score is then added up from the checklist. The AI never picks a number.</p>
-              <ul className="lp-rules">
-                <li><b>Only what you say counts.</b> Your camera, voice and accent are never scored.</li>
-                <li><b>A blank answer gets 0.</b> A few honest sentences can earn more.</li>
-                <li><b>If scoring fails, we say so.</b> That answer is left out of your average. It is never counted as a zero.</li>
-              </ul>
-              <p className="lp-small">It is still an AI, so it can misjudge an answer. That is why you see the checklist behind each score. If you think a mark is unfair, tap the words that show it and the AI looks at that mark again. It can go up or stay, never down.</p>
+        <section className="lp-band" id="sample" aria-labelledby="lp-sample">
+          <div className="wrap">
+            <div className="lp-intro">
+              <h2 id="lp-sample">Your answer, and exactly what it earned</h2>
+              <p>Tap a quote in the checklist and those words light up. If you didn’t say it, it doesn’t count.</p>
             </div>
-            <div className="lp-marks">
-              <h3>Checklist for the sample answer</h3>
-              <Checklist items={SAMPLE_CHECKLIST} />
-            </div>
+            <Sample />
           </div>
         </section>
 
-        <section className="wrap lp-split lp-flow">
+        <section className="wrap lp-split">
+          <div className="lp-text">
+            <h2>How the 6.5 was worked out</h2>
+            <p>Every type of question has a fixed checklist. The AI ticks each point as covered, partly covered or missing, and has to quote your own words to give you credit. We check each quote against your answer, and an invented one earns nothing.</p>
+            <p>The score is then added up from the checklist. The AI never picks a number.</p>
+            <p className="lp-small">It is still an AI, so it can misjudge an answer. That is why you see the checklist behind each score. If you think a mark is unfair, tap the words that show it and the AI looks at that mark again. It can go up or stay, never down.</p>
+          </div>
+          <ul className="lp-rules">
+            <li><b>Only what you say counts</b>Your camera, voice and accent are never scored.</li>
+            <li><b>A blank answer gets 0</b>A few honest sentences can earn more.</li>
+            <li><b>If scoring fails, we say so</b>That answer is left out of your average. It is never counted as a zero.</li>
+          </ul>
+        </section>
+
+        <section className="lp-band"><div className="wrap lp-split">
           <div className="lp-text">
             <h2>What an interview looks like</h2>
             <ol className="lp-steps">
@@ -92,13 +106,16 @@ export default function Landing({ user }) {
               ))}
             </ol>
           </figure>
-        </section>
+        </div></section>
 
         <section className="lp-close">
           <div className="wrap">
-            <h2>Have a job description open in another tab?</h2>
-            <p>Try three questions from it today.</p>
-            {start}
+            <div>
+              <h2>Have a job description open in another tab?</h2>
+              <p>Try three questions from it today.</p>
+              {start}
+            </div>
+            <Orb />
           </div>
         </section>
       </main>
@@ -111,29 +128,24 @@ export default function Landing({ user }) {
 }
 
 function Sample() {
+  const [lit, setLit] = useState(SAMPLE_CHECKLIST[3])
   return (
     <figure className="lp-sample">
-      <figcaption>
-        <span>Sample answer</span>
-        <b>Tell me about a time you fixed a problem in a project.</b>
-      </figcaption>
-      <div className="answer-sheet lp-sheet">
-        <div>
-          <p className="lp-ink">In my third year we made a library booking app.</p>
-        </div>
-        <div className="lp-row">
-          <p className="lp-ink">Search was slow, so <mark className="good">I added an index on the book title</mark>.</p>
-          <p className="hand lp-note lp-note-1">Good. A real step you took yourself.</p>
-        </div>
-        <div className="lp-row">
-          <p className="lp-ink">After that <mark className="fix">it went well and everyone liked it</mark>.</p>
-          <p className="hand lp-note lp-note-2">How much faster? Give one number.</p>
-        </div>
+      <div className="lp-answer">
+        <figcaption>
+          <span>Sample answer</span>
+          Tell me about a time you fixed a problem in a project.
+        </figcaption>
+        <LitAnswer text={SAMPLE_ANSWER} evidence={lit?.evidence} />
       </div>
-      <div className="lp-total">
-        <ScoreMark score={SAMPLE_SCORE} animate />
-        <span>out of 10</span>
-        <LevelChip score={SAMPLE_SCORE} />
+      <div className="lp-marks">
+        <div className="lp-total">
+          <h3>Score for this answer</h3>
+          <LevelChip score={SAMPLE_SCORE} />
+          <ScoreMark score={SAMPLE_SCORE} />
+          <span aria-hidden="true">out of 10</span>
+        </div>
+        <Checklist items={SAMPLE_CHECKLIST} lost={SAMPLE_LOST} placesOf={i => (i.evidence ? 1 : 0)} lit={lit} onLight={setLit} />
       </div>
     </figure>
   )

@@ -9,6 +9,7 @@ import { own, owned } from '../lib/owned'
 import { canRecord, micError, openMic } from '../lib/recorder'
 import { unlockVoice } from '../lib/voice'
 import { ResumeField } from '../components/ResumeField'
+import { Orb } from '../components/Orb'
 import { Spinner, TopBar } from '../components/ui'
 import './InterviewSetup.css'
 
@@ -195,7 +196,8 @@ export default function InterviewSetup({ user }) {
   return (
     <div className="page">
       <TopBar home="/dashboard"><Link className="btn btn-quiet" to="/dashboard">Dashboard</Link></TopBar>
-      <main className="wrap wrap-narrow su">
+      <main className="wrap su">
+        <div className="su-form">
         {unfinished && !startNew ? (
           <Unfinished session={unfinished} onResume={() => { unlockVoice(); navigate('/interview') }} onStartNew={() => setStartNew(true)} />
         ) : (
@@ -286,6 +288,8 @@ export default function InterviewSetup({ user }) {
             </form>
           </>
         )}
+        </div>
+        <div className="su-art" aria-hidden="true"><Orb /></div>
       </main>
     </div>
   )
