@@ -1,6 +1,8 @@
 import logging
 import re
+import threading
 import traceback
+from contextlib import contextmanager
 from typing import Annotated, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -17,11 +19,13 @@ from app.followup import follow_up
 from app.llm_json import AIError
 from app.questions import generate_interview
 from app.resume import MAX_PDF_BYTES, RESUME_MAX, ReaderBusy, UnreadableResume, read_resume, reading_turn
+from app.review import QUOTE_MAX, REASON_MAX, add_review, earlier_review, review
+from app.saved import MAX_REDOS, NotPossible, Summary, add_redo, clean_redo, set_summary
 from app.transcribe import MAX_AUDIO_BYTES, UnreadableAudio, audio_extension, transcribe
 
 log = logging.getLogger("mockup.api")
 
-VERSION = "3.1"
+VERSION = "3.2"
 app = FastAPI(title="MockUp API", version=VERSION)
 
 SignedIn = Annotated[User, Depends(current_user)]
@@ -38,6 +42,7 @@ MAX_QUESTIONS = 20  # upper limit for lists sent back to us; an interview has at
 JobDescription = Annotated[str, StringConstraints(max_length=JD_MAX)]
 InterviewType = Literal["technical", "behavioral", "mixed"]
 Difficulty = Literal["fresher", "mid", "senior"]
+CLIENT_ID = r"[A-Za-z0-9_.:-]{1,100}"
 QuestionType = Literal["intro", "technical", "behavioral", "closing", "company"]
 
 # What a student sees when a field is missing or not allowed.
@@ -52,6 +57,13 @@ FIELD_HELP = {
     "company_about": f"Please add the company's name, and keep the text of its About page under {ABOUT_MAX:,} characters.",
     "follow_up": f"Your follow-up answer is too long. Please keep it under {ANSWER_MAX:,} characters.",
     "file": "No file was received. Please choose your resume again, or paste its text.",
+    "index": "We couldn't find this question in the interview. Please refresh the page.",
+    "attempt": "We couldn't find this attempt. Please refresh the page.",
+    "result": "Something about this answer isn't right, so it can't be stored with your interview.",
+    "item_id": "We couldn't find this checklist item. Please refresh the page.",
+    "quote": f"Please pick the sentences of your answer that show this, up to {QUOTE_MAX:,} characters.",
+    "reason": f"Please keep your reason under {REASON_MAX} characters.",
+    "summary": "Something about this summary isn't right, so it can't be stored with your interview.",
     "audio": "No recording was received. Please record your answer again.",
 }
 
@@ -124,9 +136,35 @@ class SaveInterviewRequest(BaseModel):
     @classmethod
     def client_id_is_a_short_string(cls, results):
         value = client_id(results)
-        if value is not None and not (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", value)):
+        if value is not None and not (isinstance(value, str) and re.fullmatch(CLIENT_ID, value)):
             raise ValueError("invalid client_id")
         return results
+
+
+QuestionIndex = Annotated[int, Field(ge=0, lt=MAX_QUESTIONS)]
+
+
+class RedoRequest(BaseModel):
+    index: QuestionIndex
+    client_id: str = Field(pattern=f"^{CLIENT_ID}$")
+    result: dict
+
+    @field_validator("result")
+    @classmethod
+    def usable_result(cls, result):
+        return clean_redo(result)
+
+
+class ReviewRequest(BaseModel):
+    index: QuestionIndex
+    attempt: int = Field(0, ge=0, le=MAX_REDOS)
+    item_id: str = Field(min_length=1, max_length=100)
+    quote: str = Field(min_length=1, max_length=QUOTE_MAX)
+    reason: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=REASON_MAX)]] = None
+
+
+class StoreSummaryRequest(BaseModel):
+    summary: Summary
 
 
 def client_id(results: list):
@@ -146,6 +184,11 @@ def error(status: int, detail: str, retry_after: int = None) -> JSONResponse:
 @app.exception_handler(AIError)
 def on_ai_error(request: Request, e: AIError):
     return error(e.status, e.detail, e.retry_after)
+
+
+@app.exception_handler(NotPossible)
+def on_not_possible(request: Request, e: NotPossible):
+    return error(422, str(e))
 
 
 @app.exception_handler(RequestValidationError)
@@ -321,8 +364,8 @@ def get_history(user_id: str, user: SignedIn):
         raise database_error(e, "load your interviews")
 
 
-@app.get("/interview/{interview_id}")
-def get_interview(interview_id: str, user: SignedIn):
+def own_interview(user: User, interview_id: str) -> dict:
+    """The student's own interview. 404 when there is none with this id, or it is someone else's."""
     try:
         with user_db(user.token) as db:
             found = db.table("interviews").select("*").eq("id", interview_id).eq("user_id", user.id).execute().data
@@ -334,4 +377,77 @@ def get_interview(interview_id: str, user: SignedIn):
         raise database_error(e, "load this interview")
     if not found:
         raise HTTPException(404, "We couldn't find this interview.")
-    return {"interview": found[0]}
+    return found[0]
+
+
+@app.get("/interview/{interview_id}")
+def get_interview(interview_id: str, user: SignedIn):
+    return {"interview": own_interview(user, interview_id)}
+
+
+# ---------------------------------------------------------------------------
+# Changing a saved interview
+# ---------------------------------------------------------------------------
+# All results are in one column, so a change means: load the row, change one part, store the column.
+# Two changes at the same moment have to wait for each other, or the second would undo the first.
+# These locks only work inside one process. That is how Render runs the app now; with more
+# processes or servers, two changes at the very same moment could lose one of them.
+change_locks = [threading.Lock() for _ in range(64)]  # an interview always gets the same one
+CHANGE_WAIT = 10  # seconds
+
+
+@contextmanager
+def change_turn(interview_id: str):
+    lock = change_locks[hash(interview_id.lower()) % len(change_locks)]
+    if not lock.acquire(timeout=CHANGE_WAIT):  # the database hangs: do not hold up more requests
+        raise HTTPException(503, "We couldn't store this right now. Please try again in a moment.", {"Retry-After": "10"})
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def store_change(user: User, interview_id, columns: dict) -> bool:
+    """False when the database has no rule that allows it, see sql/interviews_update.sql."""
+    try:
+        with user_db(user.token) as db:
+            changed = db.table("interviews").update(columns).eq("id", interview_id).eq("user_id", user.id).execute().data
+    except Exception as e:
+        if getattr(e, "code", None) != "42501":  # 42501: not allowed to update this table at all
+            raise database_error(e, "store this")
+        changed = []
+    if not changed:
+        log.warning("The database did not allow a change to an interview")
+    return bool(changed)
+
+
+def change_interview(user: User, interview_id: str, change) -> dict:
+    """change(row) gives (the columns to store or None, the reply). Never call the AI in here: others are waiting."""
+    with change_turn(interview_id):
+        row = own_interview(user, interview_id)
+        columns, reply = change(row)
+        return {"saved": store_change(user, row["id"], columns) if columns else True, **reply}
+
+
+@app.post("/interview/{interview_id}/redo")
+def save_redo(interview_id: str, req: RedoRequest, user: SignedIn):
+    reply = change_interview(user, interview_id, lambda row: add_redo(row, req.index, req.client_id, req.result))
+    if not reply["saved"]:
+        reply["redos"].pop()  # only what is really stored
+    return reply
+
+
+@app.post("/interview/{interview_id}/review")
+def review_mark(interview_id: str, req: ReviewRequest, user: SignedIn):
+    row = own_interview(user, interview_id)
+    earlier = earlier_review(row, req.index, req.attempt, req.item_id)
+    if earlier:
+        return {"saved": True, **earlier}
+    new = review(row, req.index, req.attempt, req.item_id, req.quote, req.reason or "")
+    # The AI took a while, so this loads the row again and changes only the one mark.
+    return change_interview(user, interview_id, lambda fresh: add_review(fresh, req.index, req.attempt, new))
+
+
+@app.put("/interview/{interview_id}/summary")
+def store_summary(interview_id: str, req: StoreSummaryRequest, user: SignedIn):
+    return change_interview(user, interview_id, lambda row: set_summary(row, req.summary.model_dump()))

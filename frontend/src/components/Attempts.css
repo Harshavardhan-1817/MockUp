@@ -1,0 +1,40 @@
+.at-scores { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.at-old { display: grid; justify-items: center; line-height: 1.1; }
+.at-old small { color: var(--ink-2); font-size: .8rem; white-space: nowrap; }
+.at-old .hand { position: relative; font-size: 1.25rem; line-height: 1.2; opacity: .85; }
+/* one stroke of the pen */
+.at-beaten::after { content: ''; position: absolute; left: -5px; right: -5px; top: 42%; height: 2px; border-radius: 2px; background: var(--red); transform: rotate(-9deg); transform-origin: left; }
+
+.at-change { display: grid; gap: 12px; padding: 14px 16px; background: var(--sheet); border: 1px solid var(--rule-strong); border-radius: var(--r); }
+.at-change > * { min-width: 0; }
+.at-items { display: grid; gap: 4px; }
+.at-items h4 { margin: 0; color: var(--ink); }
+.at-items ul { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 20px; }
+.at-items li { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.at-items li span { color: var(--ink); overflow-wrap: anywhere; min-width: 0; }
+.at-items svg { width: 19px; height: 19px; flex-shrink: 0; }
+.at-items path { fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.at-next { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; border-top: 1px solid var(--rule); padding-top: 12px; }
+
+.at-switch { display: flex; flex-wrap: wrap; gap: 4px; }
+.at-switch button { min-height: 44px; padding: 8px 12px; border: 0; border-radius: var(--r); background: none; color: var(--ink-2); font-weight: 600; }
+.at-switch button:hover { color: var(--pen); }
+.at-switch button[aria-pressed='true'] { background: var(--pen-tint); color: var(--pen); }
+.at-switch span { font-weight: 400; margin-left: 2px; }
+
+@media (max-width: 480px) {
+  .at-scores { flex-direction: column-reverse; gap: 2px; }
+  .at-next .btn { width: 100%; }
+  .at-switch button { padding: 8px 9px; font-size: .95rem; }
+}
+/* only right after a redo: the old score is crossed out, the new one is ringed, the ticks follow */
+@media (prefers-reduced-motion: no-preference) {
+  .at-fresh .at-beaten::after { animation: at-strike .35s .3s ease-out both; }
+  .at-fresh .mark-draw .hand { animation-delay: .7s; }
+  .at-fresh .mark-draw path { animation-delay: .9s; }
+}
+@keyframes at-strike { from { transform: rotate(-9deg) scaleX(0); } }
+@media print {
+  .at-change { display: block; break-inside: avoid; }
+  .at-change > * + * { margin-top: 8px; }
+}

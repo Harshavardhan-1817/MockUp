@@ -6,19 +6,25 @@ const STATUS = {
   missing: { text: 'Missing', path: 'M5 5l10 10M15 5L5 15' },
 }
 
-/** The marking checklist: one line per item with its status and the marker's note. */
-export function Checklist({ items }) {
+/** The pen mark of one status. */
+export function StatusIcon({ status }) {
+  return <svg viewBox="0 0 20 20" aria-hidden="true"><path d={STATUS[status].path} /></svg>
+}
+
+/** The marking checklist: one line per item with its status and the marker's note. `children(item)` adds something below an item. */
+export function Checklist({ items, children }) {
   return (
     <ul className="ck">
       {items.map((item, i) => {
         const key = STATUS[item.status] ? item.status : 'missing'
         return (
           <li key={item.id || i} className={`ck-${key}`}>
-            <svg viewBox="0 0 20 20" aria-hidden="true"><path d={STATUS[key].path} /></svg>
+            <StatusIcon status={key} />
             <div>
               <p className="ck-line"><b>{item.label}</b> <span>{STATUS[key].text}</span></p>
               {item.note && <p className="ck-note">{item.note}</p>}
-              {item.evidence && <p className="ck-note">You said: “{item.evidence}”</p>}
+              {item.evidence && <p className="ck-note">You said: “{item.evidence.replace(/\n+/g, ' … ')}”</p>}
+              {children?.(item)}
             </div>
           </li>
         )

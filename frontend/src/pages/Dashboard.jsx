@@ -6,6 +6,7 @@ import { interviewTitle, overallScore, prefillFrom, readSession, shortDate } fro
 import { signOut } from '../lib/authErrors'
 import { own } from '../lib/owned'
 import { clearSession, loadSession } from '../lib/session'
+import { useRedo } from '../lib/useRedo'
 import { LevelChip, Spinner, TopBar } from '../components/ui'
 import { LoadError } from '../components/LoadError'
 import { ScoreChart } from '../components/ScoreChart'
@@ -140,32 +141,62 @@ function Row({ row: { id, interview, score, title, date }, user }) {
 }
 
 function Unfinished({ userId }) {
+  const redo = useRedo(userId)
   const [session, setSession] = useState(() => loadSession(userId))
-  const [asking, setAsking] = useState(false)
-  if (!session?.questions?.length) return null
+  const discard = () => { clearSession(userId); setSession(null) }
+  if (redo) return <UnfinishedRedo redo={redo} onDiscard={discard} />
+  if (!session?.questions?.length || session.redo) return null // a redo that was only opened is nothing to finish
 
   const total = session.questions.length
   const at = (session.currentQ || 0) + 1
   const place = at > total ? 'all questions answered, results not opened yet' : `question ${at} of ${total}`
-  const discard = () => { clearSession(userId); setSession(null) }
+  return (
+    <ResumeBox title="Continue your interview" text={`${interviewTitle(session)}, ${place}. ${startedOn(session)}`}
+      ask="Discard this interview?" warning="Your answers so far will be deleted. This can’t be undone." onDiscard={discard}>
+      <Link className="btn btn-primary" to="/interview">Continue</Link>
+    </ResumeBox>
+  )
+}
 
+const startedOn = ({ startedAt }) => `Started ${shortDate(startedAt).toLowerCase() || 'earlier'}.`
+
+const REDO_PLACE = { draft: 'not submitted yet', marking: 'being marked now', storing: 'being stored now', offline: 'waiting for a connection', unmarked: 'not marked yet' }
+
+function UnfinishedRedo({ redo, onDiscard }) {
+  const which = `Redo of question ${redo.index + 1} from ${interviewTitle(redo)}`
+  const card = `/scorecard/${redo.interview_id}`
+  if (['stored', 'lost'].includes(redo.state)) return (
+    <ResumeBox title="Your redo is marked" text={`${which}. ${redo.state === 'stored' ? 'It’s stored with the interview.' : 'It couldn’t be stored on your account, so read it before you close or refresh this page.'}`}><Link className="btn btn-primary" to={`${card}#question-${redo.index + 1}`}>See the result</Link></ResumeBox>
+  )
+  const gone = redo.state === 'gone'
+  return (
+    <ResumeBox title={gone ? 'Your redo is still on this device' : 'Finish your redo'}
+      text={gone ? `${which}. That interview is no longer on your account, so the redo can’t be stored with it. You can still read it.`
+        : `${which}, ${REDO_PLACE[redo.state] || 'answered, not stored yet'}. ${startedOn(redo)}`}
+      ask="Discard this redo?" warning={`Your new answer will be deleted.${gone ? ' This can’t be undone.' : ' The interview it belongs to stays as it is.'}`} onDiscard={onDiscard}>
+      {gone ? <Link className="btn btn-primary" to={card}>See your redo</Link> : <Link className="btn btn-primary" to="/interview">Continue</Link>}
+    </ResumeBox>
+  )
+}
+
+/** `children` = the way on. Discarding asks first. */
+function ResumeBox({ title, text, ask, warning, onDiscard, children }) {
+  const [asking, setAsking] = useState(false)
   return (
     <section className="notice db-resume" aria-labelledby="db-resume">
       <div>
-        <h2 id="db-resume">{asking ? 'Discard this interview?' : 'Continue your interview'}</h2>
-        <p>{asking
-          ? 'Your answers so far will be deleted. This can’t be undone.'
-          : `${interviewTitle(session)}, ${place}. Started ${shortDate(session.startedAt).toLowerCase() || 'earlier'}.`}</p>
+        <h2 id="db-resume">{asking ? ask : title}</h2>
+        <p>{asking ? warning : text}</p>
       </div>
       <div className="db-actions">
         {asking
           ? <>
               <button className="btn btn-outline" onClick={() => setAsking(false)} autoFocus>Keep it</button>
-              <button className="btn btn-red" onClick={discard}>Discard</button>
+              <button className="btn btn-red" onClick={onDiscard}>Discard</button>
             </>
           : <>
-              <button className="btn btn-quiet" onClick={() => setAsking(true)}>Discard</button>
-              <Link className="btn btn-primary" to="/interview">Continue</Link>
+              {onDiscard && <button className="btn btn-quiet" onClick={() => setAsking(true)}>Discard</button>}
+              {children}
             </>}
       </div>
     </section>

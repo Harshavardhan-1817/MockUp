@@ -5,9 +5,10 @@ import { signOut } from '../lib/authErrors'
 import { TYPE_LABELS } from '../lib/levels'
 import { MAX_CHARS, countWords, limitNote } from '../lib/limits'
 import { own, owned } from '../lib/owned'
-import { MAX_HINTS, getPref, minWords, openFollowUp, openRoom, questionType, setPref } from '../lib/session'
+import { MAX_HINTS, describeUnfinished, getPref, hasProgress, minWords, openFollowUp, openRoom, questionType, setPref } from '../lib/session'
 import { canRecord, micError, openMic, record } from '../lib/recorder'
 import { canSpeak, speak } from '../lib/voice'
+import { LoseDialog } from '../components/LoseDialog'
 import { Logo, Spinner } from '../components/ui'
 import './InterviewRoom.css'
 
@@ -37,12 +38,17 @@ function hintsFor(question, type) {
   ].filter(Boolean).slice(0, MAX_HINTS)
 }
 
+/** What the scorecard needs to show the redo. */
+const redoneState = ({ index, saved, result }) => ({ redone: { index, saved, result } })
+/** The way to its question while the redo is still on this device. The scorecard gets everything else from the room. */
+const waitingState = (user, { index }) => own(user, { redone: { index, waiting: true } })
+
 export default function InterviewRoom({ user }) {
   const { state, key } = useLocation()
   const launch = owned(user, state)
   const navigate = useNavigate()
   const [room] = useState(() => openRoom(user.id, launch, key))
-  const { session, active, waiting, offline, needLogin, elsewhere, tabCheck, finish, finishError, interview, offer } = useSyncExternalStore(room.subscribe, room.getState)
+  const { session, active, waiting, offline, needLogin, elsewhere, tabCheck, finish, finishError, refused, redone, interview, offer } = useSyncExternalStore(room.subscribe, room.getState)
   // Arriving without questions means a refresh or the Resume button.
   const [resumedAt] = useState(() => (launch?.questions || !session ? null : turnOf(session)))
   const [unsaved, setUnsaved] = useState(false)
@@ -59,8 +65,11 @@ export default function InterviewRoom({ user }) {
   }, [room, state, navigate])
 
   useEffect(() => {
-    if (finish === 'saved') navigate(`/scorecard/${interview.id}`, { replace: true, state: own(user, { interview }) })
-  }, [finish, interview, navigate, user])
+    if (finish === 'left' && !unsaved) navigate(`/scorecard/${redone.interview_id}`, { replace: true })
+    if (finish !== 'saved') return
+    if (redone) navigate(`/scorecard/${redone.interview_id}`, { replace: true, state: own(user, redoneState(redone)) })
+    else navigate(`/scorecard/${interview.id}`, { replace: true, state: own(user, { interview }) })
+  }, [finish, interview, redone, unsaved, navigate, user])
 
   useEffect(() => {
     if (!unsaved) return
@@ -72,7 +81,7 @@ export default function InterviewRoom({ user }) {
   // The answer was handed over while the question was on screen: nothing left to lose.
   useEffect(() => { if (!unsaved && blocker.state === 'blocked') blocker.reset() }, [unsaved, blocker])
 
-  if (finish === 'saved') return <div className="rm rm-center"><Spinner label="Opening your scorecard" /></div>
+  if (finish === 'saved' || finish === 'left') return <div className="rm rm-center"><Spinner label="Opening your scorecard" /></div>
 
   if (!session) return (
     <div className="rm rm-center">
@@ -91,7 +100,7 @@ export default function InterviewRoom({ user }) {
     <div className="rm rm-center">
       <div className="rm-message">
         <h1>You are giving an answer in another tab</h1>
-        <p>This interview is open there. Finish that answer first, then you can continue here.</p>
+        <p>{session.redo ? 'This redo' : 'This interview'} is open there. Finish that answer first, then you can continue here.</p>
         <p>If you closed that tab, continue here. An answer that wasn&apos;t submitted there may be lost.</p>
         {tabCheck === 'refused' && <p className="rm-note is-bad" role="alert">The other tab is still taking your answer. Go to that tab and finish it first.</p>}
         <button className="btn rm-primary" onClick={room.takeOver} aria-disabled={tabCheck === 'asking'}>
@@ -104,26 +113,33 @@ export default function InterviewRoom({ user }) {
   if (elsewhere) return (
     <div className="rm rm-center">
       <div className="rm-message">
-        <h1>This interview is open in another tab</h1>
+        <h1>{session.redo ? 'This redo' : 'This interview'} is open in another tab</h1>
         <p>Use one tab at a time, so your answers don&apos;t overwrite each other.</p>
         <button className="btn rm-primary" onClick={room.takeOver}>Continue in this tab</button>
       </div>
     </div>
   )
 
-  if (offer) return (
-    <div className="rm rm-center">
-      <div className="rm-message">
-        <h1>You have an unfinished interview</h1>
-        <p>{session.role_name || 'Your last interview'}: {session.answers.length} of {session.questions.length} questions answered. Starting a new one replaces it.</p>
-        <div className="rm-row">
-          <button className="btn rm-primary" onClick={room.keepCurrent}>Resume it</button>
-          <button className="btn rm-secondary" onClick={() => room.begin(offer.launch, offer.key)}>Start new</button>
+  if (offer) {
+    const { title, detail } = describeUnfinished(session)
+    const next = offer.launch.redo
+    return (
+      <div className="rm rm-center">
+        <div className="rm-message">
+          <h1>{title}</h1>
+          <p>{detail}</p>
+          <p>{!next ? 'Starting a new interview replaces it.' : `Only one can be open at a time. ${session.redo ? 'If you start the new redo now, this one is deleted.' : 'If you redo one answer now, this interview is deleted.'}`}</p>
+          <div className="rm-row">
+            <button className="btn rm-primary" onClick={room.keepCurrent}>Resume it</button>
+            <button className="btn rm-secondary" onClick={() => room.begin(offer.launch, offer.key)}>{next ? 'Delete it and redo' : 'Start new'}</button>
+            {next && <Link className="btn rm-quiet" to={`/scorecard/${next.interview_id}`} replace>Back to the scorecard</Link>}
+          </div>
         </div>
       </div>
-    </div>
-  )
+    )
+  }
 
+  const { redo } = session
   const total = session.questions.length
   const scored = session.answers.filter(a => a.state === 'scored').length
   const turn = turnOf(session)
@@ -136,6 +152,12 @@ export default function InterviewRoom({ user }) {
     setSignOutError(problem)
     if (problem) setSigningIn(false)
   }
+  // A redo that was only opened leaves nothing behind to continue.
+  const leaveUntouched = (e) => {
+    if (!redo || unsaved || hasProgress(session) || e.ctrlKey || e.metaKey || e.shiftKey) return
+    e.preventDefault()
+    room.cancelRedo()
+  }
   const leaving = unsaved && (blocker.state === 'blocked' ? { stay: blocker.reset, go: blocker.proceed }
     : signingIn && { stay: () => setSigningIn(false), go: signInAgain })
 
@@ -145,27 +167,29 @@ export default function InterviewRoom({ user }) {
         <Logo to="/dashboard" />
         {session.role_name && <span className="rm-role">{session.role_name}</span>}
         {!!session.answers.length && !done && <span className="rm-scored">{scored} of {session.answers.length} scored</span>}
-        <Link className="btn rm-quiet" to="/dashboard">Leave</Link>
+        <Link className="btn rm-quiet" to={redo ? `/scorecard/${redo.interview_id}` : '/dashboard'} state={redo && hasProgress(session) ? waitingState(user, redo) : undefined} onClick={leaveUntouched}>Leave</Link>
       </header>
       {leaving && (
-        <LoseDialog
+        <LoseDialog room
           title="Leave without this answer?" detail="The answer you are giving now isn't saved yet and will be lost. Your earlier answers are kept."
           stay="Stay here" leave="Leave" onStay={leaving.stay} onLeave={leaving.go}
         />
       )}
-      <ol className="rm-progress" aria-hidden="true">
-        {session.questions.map((_, i) => <li key={i} className={i < now ? 'is-done' : i === now ? 'is-now' : ''} />)}
-      </ol>
+      {!redo && (
+        <ol className="rm-progress" aria-hidden="true">
+          {session.questions.map((_, i) => <li key={i} className={i < now ? 'is-done' : i === now ? 'is-now' : ''} />)}
+        </ol>
+      )}
 
       {needLogin && (
         <div className="rm-banner" role="alert">
-          <span>Your login expired. Your answers are saved on this device. {signOutError || 'Sign in again to get them scored.'}</span>
+          <span>Your login expired. {redo ? 'What you wrote is saved on this device.' : 'Your answers are saved on this device.'} {signOutError || `Sign in again to get ${redo ? 'it' : 'them'} scored.`}</span>
           <button className="btn rm-secondary" onClick={() => (unsaved ? setSigningIn(true) : signInAgain())}>Sign in again</button>
         </div>
       )}
 
       {done ? (
-        <Finish user={user} room={room} session={session} active={active} waiting={waiting} offline={offline} needLogin={needLogin} finish={finish} finishError={finishError} interview={interview} />
+        <Finish user={user} room={room} session={session} active={active} waiting={waiting} offline={offline} needLogin={needLogin} finish={finish} finishError={finishError} refused={refused} redone={redone} interview={interview} />
       ) : (
         <main className="rm-main">
           {asking?.followUp.state === 'checking' ? (
@@ -186,26 +210,6 @@ export default function InterviewRoom({ user }) {
         </main>
       )}
     </div>
-  )
-}
-
-/** Recording goes on behind it, so staying loses nothing. */
-function LoseDialog({ title, detail, stay, leave, onStay, onLeave }) {
-  const ref = useRef(null)
-  useEffect(() => {
-    const dialog = ref.current
-    dialog.showModal()
-    return () => dialog.close()
-  }, [])
-  return (
-    <dialog className="rm-dialog" ref={ref} aria-labelledby="rm-leave" onCancel={(e) => { e.preventDefault(); onStay() }}>
-      <h2 id="rm-leave">{title}</h2>
-      <p>{detail}</p>
-      <div className="rm-row">
-        <button className="btn rm-primary" autoFocus onClick={onStay}>{stay}</button>
-        <button className="btn rm-secondary" onClick={onLeave}>{leave}</button>
-      </div>
-    </dialog>
   )
 }
 
@@ -240,9 +244,21 @@ function TurnLabel({ session, index, followUp = false }) {
   const skill = type !== 'company' && question.skill !== 'General' && question.skill // "Company: Company research" says it twice
   return (
     <p className="rm-meta">
-      <span>Question {index + 1} of {session.questions.length}</span>
+      <span>{session.redo ? 'Redo' : `Question ${index + 1} of ${session.questions.length}`}</span>
       <span>{followUp ? 'Follow-up' : <>{TYPE_LABELS[type]}{skill && `: ${skill}`}</>}</span>
     </p>
+  )
+}
+
+/** What to change this time, from the last attempt at the same question. */
+function LastTime({ last }) {
+  const { score, fixes, next_step } = last
+  return (
+    <section className="rm-last" aria-label="Last time">
+      <p><b>Last time</b> {score === null ? 'Not scored' : `${score.toFixed(1)} out of 10`}</p>
+      {fixes.length > 0 && <ul>{fixes.map((f, i) => <li key={i}>{f.issue && <strong>{f.issue}</strong>} {f.fix}</li>)}</ul>}
+      {next_step && <p><strong>Next step:</strong> {next_step}</p>}
+    </section>
   )
 }
 
@@ -483,7 +499,9 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
     submit(index, { text: answer, duration: seconds, typed: seconds === null })
   }
   const hasAnswer = phase === 'failed' || (['typing', 'review'].includes(phase) && !!text.trim())
-  const skip = () => (hasAnswer ? setLosing('skip') : send('', null))
+  const { redo } = session
+  const skipNow = () => (redo ? room.cancelRedo() : send('', null)) // a skipped redo is not an answer of 0
+  const skip = () => (hasAnswer ? setLosing('skip') : skipNow())
 
   // One clock for thinking and speaking. Typing is never cut off.
   const timed = phase === 'thinking' || phase === 'recording'
@@ -529,7 +547,7 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
   const typeButton = (label, first) => (
     <button className={`btn ${first ? 'rm-primary' : 'rm-secondary'}`} ref={first ? primaryRef : null} onClick={() => (phase === 'failed' && micFirst ? setLosing('type') : startTyping())}><Icon name="keyboard" />{label}</button>
   )
-  const skipButton = <button className="btn rm-quiet" onClick={skip}><span>Skip<span className="rm-word"> {followUp ? 'follow-up' : 'question'}</span></span></button>
+  const skipButton = <button className="btn rm-quiet" onClick={skip}><span>{redo ? 'Cancel' : 'Skip'}<span className="rm-word"> {redo ? 'redo' : followUp ? 'follow-up' : 'question'}</span></span></button>
   // On phones the answer gets the room: see .is-compact in the CSS.
   const compact = waitingToAnswer ? '' : ` is-compact${writing ? ' is-writing' : ''}${more ? ' is-open' : ''}`
 
@@ -539,12 +557,13 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
         <TurnLabel session={session} index={index} followUp={!!followUp} />
         {compact && (
           <button className="rm-more" aria-expanded={more} onClick={() => setMore(!more)}>
-            {more ? 'Show less' : writing && session.hints > 0 && hints.length > 0 ? 'Show hints' : 'Show more'}
+            {more ? 'Show less' : writing && redo ? 'Show tips' : writing && session.hints > 0 && hints.length > 0 ? 'Show hints' : 'Show more'}
           </button>
         )}
         {opening && <p className="rm-note rm-opening" role="status">{opening}</p>}
         {followUp?.quote && <p className="rm-said"><span>You said</span> <q>{followUp.quote}</q></p>}
         <h1 ref={headingRef} tabIndex={-1} className={asked.length > 170 ? 'is-long' : ''}>{asked}</h1>
+        {redo && <LastTime last={redo.last} />}
         <div className="rm-tools">
           {canSpeak() && (
             <>
@@ -681,10 +700,10 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
         )}
       </div>
       {losing && (
-        <LoseDialog
-          title={losing === 'type' ? 'Type instead of using your recording?' : followUp ? 'Skip this follow-up?' : 'Skip this question?'}
-          detail={phase === 'failed' ? 'Your recording will be deleted. You can also try again to turn it into text.' : 'What you wrote for it will be deleted.'}
-          stay="Keep my answer" leave={losing === 'type' ? 'Delete and type' : 'Skip and delete'} onStay={() => setLosing('')} onLeave={() => (losing === 'type' ? startTyping() : send('', null))}
+        <LoseDialog room
+          title={losing === 'type' ? 'Type instead of using your recording?' : redo ? 'Cancel this redo?' : followUp ? 'Skip this follow-up?' : 'Skip this question?'}
+          detail={phase === 'failed' ? 'Your recording will be deleted. You can also try again to turn it into text.' : `What you wrote for it will be deleted.${redo ? ' Your saved answer and its score stay.' : ''}`}
+          stay="Keep my answer" leave={losing === 'type' ? 'Delete and type' : redo ? 'Delete and go back' : 'Skip and delete'} onStay={() => setLosing('')} onLeave={() => (losing === 'type' ? startTyping() : skipNow())}
         />
       )}
     </>
@@ -950,10 +969,10 @@ function Camera() {
   )
 }
 
-function Finish({ user, room, session, active, waiting, offline, needLogin, finish, finishError, interview }) {
+function Finish({ user, room, session, active, waiting, offline, needLogin, finish, finishError, refused, redone, interview }) {
   const navigate = useNavigate()
   const headingRef = useRef(null)
-  const { answers, questions } = session
+  const { answers, questions, redo } = session
   const scored = answers.filter(a => a.state === 'scored').length
   const failed = answers.filter(a => a.state === 'failed').length
   const allScored = scored === answers.length
@@ -962,10 +981,21 @@ function Finish({ user, room, session, active, waiting, offline, needLogin, fini
   useEffect(() => { headingRef.current?.focus(); window.scrollTo(0, 0) }, [])
   useEffect(() => { if (allScored && finish === 'idle' && !needLogin) room.finish() }, [allScored, finish, needLogin, room])
 
+  // One that may still be stored stays on this device, so it can be saved later.
+  const viewRedo = () => (refused === 'no' ? room.showRefused() : navigate(`/scorecard/${redone.interview_id}`, { state: waitingState(user, redone) }))
+
   const marking = waiting === 'busy' ? 'The scoring service is busy. We will try again in a moment.'
     : waiting === 'unreachable' ? "We can't reach the server. We will try again in a moment."
-      : 'Marking your last answers. Your scorecard opens by itself.'
-  const [title, detail] = needLogin ? ['Sign in to get your scorecard', 'Your answers are safe on this device. Sign in again, then choose Continue on your dashboard.']
+      : redo ? 'Your scorecard opens by itself.' : 'Marking your last answers. Your scorecard opens by itself.'
+  // A redo is one answer, so its words are about that one.
+  const redoWords = () => (needLogin ? ['Sign in to get your score', 'Your answer is safe on this device. Sign in again, then choose Continue on your dashboard.']
+    : offline ? ["You're offline", `Your ${allScored ? 'result' : 'answer'} is safe on this device. We carry on by ourselves when you are back online.`]
+    : finish === 'failed' && refused ? ["We couldn't store this redo", refused === 'gone' ? 'The interview it belongs to is no longer on your account. Your marked answer is kept on this device.' : finishError]
+    : finish === 'failed' ? ['Your result is safe on this device', `It isn't stored with your interview yet. ${finishError}`]
+    : building ? ['Your answer is marked', 'Storing it with your interview.']
+    : failed ? ["We couldn't score your answer", 'Nothing was stored. Your answer is kept on this device, so you can try again now or come back later.']
+      : ['Marking your answer', marking])
+  const [title, detail] = redo ? redoWords() : needLogin ? ['Sign in to get your scorecard', 'Your answers are safe on this device. Sign in again, then choose Continue on your dashboard.']
     : offline ? ["You're offline", `Your ${finish === 'failed' ? 'results' : 'answers'} are safe on this device. We carry on by ourselves when you are back online.`]
     : finish === 'failed' ? ['Your results are safe on this device', `They are not in your history yet. ${finishError}`]
     : finish === 'nothing' ? ["We couldn't score any of your answers", 'Nothing was added to your history. Your answers are kept on this device, so you can try again now or come back later.']
@@ -974,7 +1004,7 @@ function Finish({ user, room, session, active, waiting, offline, needLogin, fini
           : failed && !answers.some(a => a.state === 'pending') ? [`${failed} ${failed === 1 ? 'answer' : 'answers'} couldn't be scored`, scored ? 'Your answers are kept. Try scoring again, or finish and see the rest.' : 'Your answers are kept on this device. Try again now, or come back later.']
             : ['That was the last question', marking]
 
-  const label = (a) => (a.state === 'scored' ? (a.result.status === 'not_answered' ? 'No answer' : 'Scored') : a.state === 'failed' ? "Couldn't score" : a.index === active && !waiting ? 'Scoring' : 'Waiting')
+  const label = (a) => (a.state === 'scored' ? (a.result.status === 'not_answered' ? 'No answer' : redo ? `Scored ${a.result.final_score.toFixed(1)}` : 'Scored') : a.state === 'failed' ? "Couldn't score" : a.index === active && !waiting ? 'Scoring' : 'Waiting')
 
   return (
     <main className="rm-finish">
@@ -984,7 +1014,7 @@ function Finish({ user, room, session, active, waiting, offline, needLogin, fini
       <ol className="rm-list">
         {answers.map(a => (
           <li key={a.index} className={a.result?.status === 'not_answered' ? '' : `is-${a.state}`}>
-            <span className="rm-list-n">{a.index + 1}.</span>
+            <span className="rm-list-n">{(redo?.index ?? a.index) + 1}.</span>
             <span className="rm-list-q">{questions[a.index].question}</span>
             <span className="rm-list-state">
               {a.state === 'scored' && a.result.status !== 'not_answered' && <Icon name="tick" />}
@@ -1001,14 +1031,16 @@ function Finish({ user, room, session, active, waiting, offline, needLogin, fini
       <div className="rm-dock">
         {finish === 'failed' && (
           <>
-            <button className="btn rm-primary" onClick={() => room.finish(true)}>Try saving again</button>
-            <button className="btn rm-secondary" onClick={() => navigate('/scorecard', { state: own(user, { interview, unsaved: true }) })}>View results anyway</button>
+            {!refused && <button className="btn rm-primary" onClick={() => room.finish(true)}>Try saving again</button>}
+            {redo ? <button className={`btn ${refused ? 'rm-primary' : 'rm-secondary'}`} onClick={viewRedo}>View it anyway</button>
+              : <button className="btn rm-secondary" onClick={() => navigate('/scorecard', { state: own(user, { interview, unsaved: true }) })}>View results anyway</button>}
           </>
         )}
         {offline && !needLogin && finish !== 'failed' && <button className="btn rm-secondary" onClick={room.resume}>Try now</button>}
         {!offline && finish !== 'failed' && !building && failed > 0 && (
           <button className="btn rm-primary" onClick={() => room.retry()}>{failed > 1 ? 'Try all again' : 'Try again'}</button>
         )}
+        {redo && !needLogin && !building && !allScored && (failed > 0 || waiting || offline) && <Link className="btn rm-secondary" to={`/scorecard/${redo.interview_id}`} state={waitingState(user, redo)}>Back to the scorecard</Link>}
         {finish === 'idle' && !needLogin && !offline && scored > 0 && (failed > 0 || waiting) && (
           <button className="btn rm-secondary" onClick={() => room.finish(true)}>Finish without {answers.length - scored === 1 ? 'it' : 'these'}</button>
         )}

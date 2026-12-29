@@ -16,6 +16,8 @@ The demo runs on a free server that sleeps when nobody is using it. The first re
 - Lets you answer out loud in any modern browser, or by typing. Spoken answers have a time limit, typed ones don't. Recordings are turned into text on the server with Whisper.
 - Marks every answer against a fixed checklist and quotes your own words as evidence.
 - Shows your marked answer, what to fix first, a next step, and your answer rewritten. The AI is told to leave facts you didn't mention as [brackets], and the code replaces new numbers and many new names. Check the rewrite before you use it.
+- Lets you redo one answer from a saved scorecard, up to 3 times per question. You see your first and newest score together, what is newly covered and what slipped, and which question to redo next.
+- Lets you question a mark: tap the words of your answer that show the point, and the AI looks at that one mark again.
 - Keeps an unfinished interview if you refresh or lose your connection. It runs in one tab at a time, and a tab that is recording your answer keeps it.
 - Saves past interviews, shows your scores over time, and lets you retry the same questions or get new ones. Of the About page text, only the lines quoted in your scorecard are saved, so a retry asks the company question without checking your facts.
 - Prints a scorecard cleanly, so you can save it as a PDF.
@@ -34,7 +36,17 @@ Only what you say counts. Camera, voice and accent are never scored. Speaking pa
 
 A blank or very short answer scores 0. Very short means under 8 words, or under 3 when it is your turn to ask the questions. If scoring fails, the answer is shown as "Not scored" and left out of the average. It is never turned into a zero.
 
-The AI can still misjudge an answer, which is why every mark comes with its reason.
+The AI can still misjudge an answer, which is why the scorecard shows the checklist behind each score, and why you can question a mark.
+
+### Redoing an answer
+
+A redo is marked with the same kind of checklist, but gets no follow-up question. "Newly covered" and "slipped" come from comparing the two checklists in code. A difference of 0.5 or less is called "about the same", because AI marking wobbles a little. Your first answer stays as it is, and the overall score and the score chart count first tries only.
+
+### Questioning a mark
+
+You can question any point of a scored answer that isn't fully covered, once per answer. The AI judges the words you tapped, and the code makes sure that they are in your answer, that the mark can only stay or go up, and that the score is added up again from the marks. The reason you type is not counted as evidence. The reply stays on the scorecard. If the mark of a first try goes up, the overall score follows.
+
+Both work on saved interviews. If the database doesn't allow changes yet (see [Deploying](#deploying)), you still see the result, with a line saying that it isn't stored.
 
 ## Your resume
 
@@ -111,14 +123,15 @@ npm run dev                     # http://localhost:5173
 
 Follow-ups use a smaller model because the student is waiting, and because it has its own rate limit at Groq.
 
-The frontend's Supabase project is set in `frontend/src/supabase.js`. It must be the same project the backend uses. `backend/sql/interviews_rls.sql` holds the database access rules, with instructions at the top.
+The frontend's Supabase project is set in `frontend/src/supabase.js`. It must be the same project the backend uses. `backend/sql/interviews_rls.sql` holds the database access rules and `backend/sql/interviews_update.sql` the one that lets students change their own interviews. Both have instructions at the top.
 
 ## Deploying
 
 1. **Prepare the database rules.** Run steps 1 and 2 of `backend/sql/interviews_rls.sql` in Supabase. They show the current rules and add ones that let students reach their own interviews.
-2. **Deploy the frontend.** It also works with the older 2.0 backend: questions, scoring and saving work, and voice answers ask the student to type instead. With backend 3.0 everything works except resume, company and follow-up questions, and the setup page says so when you ask for resume or company questions.
-3. **Deploy the backend.** Install the new requirements (3.1 adds `pypdf` to read PDFs). No new setting is required and the database does not change. The 3.0 frontend works with backend 3.1. Frontends older than 3.0 don't work with backend 3.0 or newer, because they send no login.
+2. **Deploy the frontend.** It also works with the older 2.0 backend: questions, scoring and saving work, and voice answers ask the student to type instead. With backend 3.0 everything works except resume, company and follow-up questions, and the setup page says so when you ask for resume or company questions. With backend 3.1 redone answers, questioned marks and summaries written later can't be stored.
+3. **Deploy the backend.** Install the new requirements (3.1 adds `pypdf` to read PDFs). No new setting is required and no table changes. The 3.0 and 3.1 frontends work with backend 3.2. Frontends older than 3.0 don't work with backend 3.0 or newer, because they send no login.
 4. **Lock the database.** Run steps 3 to 5 of the same file, if you haven't already. Not earlier: with an older backend, saving and loading would stop working. The file includes a check and an undo.
+5. **Allow changes to saved interviews.** Run `backend/sql/interviews_update.sql` in Supabase, at any time before or after the other steps. It adds one rule, so that redone answers, questioned marks and summaries written later can be stored. Without it they are shown but not stored, when row-level security is on. It also has a check and an undo.
 
 ## Checks
 
@@ -131,7 +144,7 @@ The backend tests need no keys or network. `npm run e2e` runs the main journeys 
 
 ## Working on it with Claude Code
 
-`CLAUDE.md` holds the project rules, most of them learned from mistakes. `/ship <what to build>` runs the full workflow: split the work, build it with `worker` agents, check it with a `verifier`, score it with a `judge`, and save new lessons with a `memory-keeper`. The agents are in `.claude/agents/`. The API contract is in `docs/API.md`, with every endpoint including the new `/resume/read` and `/follow-up`, and is updated before the code.
+`CLAUDE.md` holds the project rules, most of them learned from mistakes. `/ship <what to build>` runs the full workflow: split the work, build it with `worker` agents, check it with a `verifier`, score it with a `judge`, and save new lessons with a `memory-keeper`. The agents are in `.claude/agents/`. The API contract is in `docs/API.md`, with every endpoint and is updated before the code.
 
 ## Why I built this
 

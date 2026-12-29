@@ -32,10 +32,6 @@
 .rm-progress .is-now { background: #7f90ff; }
 .rm-banner { width: calc(100% - 48px); max-width: 1080px; margin: 16px auto 0; padding: 12px 16px; border-radius: var(--r); background: #472128; color: #ffe1e4; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 
-.rm-dialog { margin: auto; width: min(440px, calc(100% - 32px)); padding: 24px; border: 1px solid var(--room-line); border-radius: var(--r-lg); background: var(--room-2); color: var(--room-text); }
-.rm-dialog::backdrop { background: rgb(6 10 20 / .7); }
-.rm-dialog p { margin: 10px 0 20px; color: var(--room-dim); }
-
 /* question, sheet, actions; camera on the right */
 /* fills the window below the 68px header, but not without end on tall screens */
 .rm-main { position: relative; min-height: min(100vh - 68px, 880px); min-height: min(100dvh - 68px, 880px); width: 100%; max-width: 1128px; margin: 0 auto; padding: 28px 24px 0; display: grid; grid-template-columns: minmax(0, 1fr) 200px; grid-template-rows: auto 1fr auto; column-gap: 48px; align-items: start; }
@@ -63,6 +59,12 @@
 .rm-hints b { font-size: .92rem; font-weight: 600; color: var(--room-dim); }
 .rm-hints ul { padding-left: 18px; }
 .rm-hint-count { font-weight: 450; font-size: .86rem; }
+
+/* a redo: what to change since the last attempt */
+.rm-last { display: grid; gap: 6px; max-width: 66ch; margin: 0 0 14px; padding: 12px 16px; border: 1px solid var(--room-line); border-radius: var(--r); background: var(--room-2); overflow-wrap: anywhere; }
+.rm-last b { margin-right: 8px; }
+.rm-last ul { display: grid; gap: 4px; padding-left: 18px; }
+.rm-last strong { font-weight: 600; }
 
 /* a follow-up starts from the student's own words, torn from the sheet and underlined in red */
 .rm-said { position: relative; width: fit-content; max-width: 62ch; margin: 12px 0 14px; padding: 10px 18px 12px 46px; background: var(--sheet); color: var(--pen); border-radius: 6px; font-size: 1.06rem; line-height: 1.75; overflow-wrap: anywhere; }
@@ -106,6 +108,7 @@
 .rm-dock .rm-primary { min-height: 54px; padding: 14px 28px; font-size: 1.08rem; }
 .rm-dock .rm-quiet { margin-left: auto; }
 .rm-dock-time { display: none; } /* phones only: the sheet with the clock can be below the buttons */
+.rm-ask:has(.rm-last) ~ .rm-dock .rm-dock-time { display: inline; font-weight: 500; font-variant-numeric: tabular-nums; }
 .rm-wait { display: flex; align-items: center; gap: 12px; min-height: 54px; color: var(--room-dim); }
 
 .rm-free { flex-basis: 100%; }
@@ -193,7 +196,12 @@
   .rm-ask.is-compact:not(.is-open) .rm-said span { display: inline; font-size: inherit; font-weight: inherit; color: inherit; }
   .rm-ask.is-compact:not(.is-open) .rm-said q { padding: 0; background: none; }
   .rm-ask.is-compact:not(.is-open) .rm-hints { max-height: 20vh; overflow-y: auto; }
-  .rm-ask.is-writing:not(.is-open) .rm-hints { display: none; }
+  .rm-ask.is-writing:not(.is-open) :is(.rm-hints, .rm-last) { display: none; }
+  .rm-last { padding: 10px 12px; font-size: .95rem; }
+  .rm-ask.is-compact .rm-last { margin: 10px 0; }
+  .rm-ask.is-compact:not(.is-open) .rm-last { max-height: 24vh; overflow-y: auto; }
+  .rm-ask.is-compact:not(.is-open, .is-writing):has(.rm-last) h1 { max-height: 21vh; }
+  .rm-ask.is-compact:not(.is-open):has(.rm-hints li) .rm-last { max-height: 15vh; }
   .rm-more { display: block; min-height: 44px; margin: -11px 0; padding: 0 4px; border: 0; background: none; color: var(--rm-link); font-size: .92rem; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
   .rm-ask.is-writing .rm-more { position: absolute; top: 0; right: 0; }
   .rm-answer.is-compact { flex: 1; margin-top: 12px; }

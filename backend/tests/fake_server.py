@@ -1,8 +1,10 @@
 """The real MockUp API with only the outside services faked. No keys or network needed.
 
-    python backend/tests/fake_server.py [--port 8000] [--old]
+    python backend/tests/fake_server.py [--port 8000] [--old [3.0|3.1]]
 
---old behaves like backend 3.0: no /resume/read and no /follow-up (404), questions
+--old 3.1 behaves like backend 3.1: no redo, review or summary of a saved interview (404
+{"detail": "Not Found"}, as for any unknown address), version "3.1".
+--old (or --old 3.0) behaves like backend 3.0: also no /resume/read and no /follow-up (404), questions
 without `source`, resume, company and follow-up fields ignored, version "3.0".
 
 Faked: Supabase (login + `interviews` table, in memory), the Groq chat model and
@@ -13,8 +15,10 @@ Logging in
     Send `Authorization: Bearer test-token-<uid>`; the user id is then <uid>.
     Any other token is an expired login (401). To test an expiry in the middle of a
     session, POST {"expired": ["u1"]}; [] logs the user back in.
-    User "u1" starts with 3 past interviews (the oldest has the OLD shape: old
-    fields, no results[0].session).
+    User "u1" starts with 3 past interviews. Newest first:
+      1. five questions: strong, strong, blank, a short answer with a follow-up, not_scored
+      2. three questions with short answers, and no stored summary
+      3. the OLD shape: plain-text questions, old fields, no rubric, no results[0].session
 
 Test switches: POST /__test__/mode with any of these keys (GET shows the state).
 Only /__test__/* is added here; it does not exist in the real app.
@@ -29,13 +33,17 @@ Only /__test__/* is added here; it does not exist in the real app.
                                     answers never get one: that is the real app's rule.
     {"resume_quotes": "invented"}   the AI cites words that are not in the resume, so no
                                     question with source "resume" comes back ("real" = default)
-    {"old": true}                   the same as --old, while running
+    {"review": "auto"}              "raise" = the AI gives the full mark, "keep" = the first mark,
+                                    "auto" (default) = one step up when the words fit the item
+    {"updates": false}              the database has no update rule: changes give saved=false
+    {"old": "3.1"}                  the same as --old 3.1, while running; true or "3.0" = --old
   Names for delay and fail: generate, transcribe, evaluate, summary, save,
-  history, interview, followup, resume.
+  history, interview, followup, resume, redo, review, store_summary.
   status can be 503 (default) or 429. Notes:
     - generate with 503 answers 200 with general questions (tailored=false), as in
       the real app; 429 is passed on.
-    - save, history and interview always fail with 503 (a database problem).
+    - save, history, interview, redo and store_summary always fail with 503 (a database problem).
+    - review fails in the AI, with 503 or 429.
     - followup answers 200 with {"follow_up": null}, as in the real app.
     - resume (reading a PDF) always fails with 503. PDFs are really read, there is no fake.
     - One failure = one request, whatever the app does internally.
@@ -43,7 +51,8 @@ Only /__test__/* is added here; it does not exist in the real app.
 The same switches at startup, through env vars:
     FAKE_DELAY_EVALUATE=5   FAKE_FAIL_SAVE=1   FAKE_FAIL_EVALUATE=2:429:7
     (times[:status[:retry_after]])   FAKE_TRANSCRIPT="text of the first recording"
-    FAKE_FOLLOW_UP=auto   FAKE_OLD=1
+    FAKE_FOLLOW_UP=auto   FAKE_OLD=1 (or 3.1)
+    FAKE_REVIEW=raise   FAKE_UPDATES=0
 """
 
 import argparse
@@ -82,6 +91,7 @@ import app.questions as questions_module  # noqa: E402
 import app.resume as resume_module  # noqa: E402
 import app.transcribe as transcribe_module  # noqa: E402
 import main as main_module  # noqa: E402
+from app.saved import average_score  # noqa: E402
 
 app = main_module.app
 
@@ -97,14 +107,16 @@ DEFAULT_TRANSCRIPT = (
 # Switches
 # ---------------------------------------------------------------------------
 NAMES = ("generate", "transcribe", "evaluate", "summary", "save", "history", "interview",
-         "followup", "resume")
-CHOICES = {"follow_up": ("never", "auto", "always"), "resume_quotes": ("real", "invented"), "old": (False, True)}
+         "followup", "resume", "redo", "review", "store_summary")
+CHOICES = {"follow_up": ("never", "auto", "always"), "resume_quotes": ("real", "invented"), "old": (False, True, "3.0", "3.1"),
+           "review": ("auto", "raise", "keep"), "updates": (True, False)}
 VERSION = main_module.VERSION
 started_old = False  # --old, which a reset keeps
 lock = threading.Lock()
 mode = {}
 # The failure planned for the request being handled (status, retry_after), or None.
 planned_failure = contextvars.ContextVar("planned_failure", default=None)
+in_review = contextvars.ContextVar("in_review", default=False)  # fails in the AI, not in the database
 
 
 def _failure(value) -> dict:
@@ -120,7 +132,7 @@ def set_mode(changes: dict) -> dict:
     with lock:
         if changes.get("reset") or not mode:
             mode.update(delay={}, fail={}, transcripts=[], expired=[], follow_up="never", resume_quotes="real",
-                        old=started_old)
+                        old=started_old, review="auto", updates=True)
             interviews[:] = seed_interviews()
         for name in [*changes.get("delay", {}), *changes.get("fail", {})]:
             if name not in NAMES:
@@ -129,7 +141,7 @@ def set_mode(changes: dict) -> dict:
             if changes.get(name, allowed[0]) not in allowed:
                 raise ValueError(f"{name} must be one of {allowed}")
             mode[name] = changes.get(name, mode[name])
-        main_module.VERSION = "3.0" if mode["old"] else VERSION
+        main_module.VERSION = {False: VERSION, "3.1": "3.1"}.get(mode["old"], "3.0")
         mode["delay"].update({k: float(v) for k, v in changes.get("delay", {}).items()})
         mode["fail"].update({k: _failure(v) for k, v in changes.get("fail", {}).items()})
         if "transcript" in changes:
@@ -139,6 +151,10 @@ def set_mode(changes: dict) -> dict:
             mode["expired"] = list(changes["expired"])
             auth_module.clear_token_cache()
         return copy.deepcopy(mode)
+
+
+def is_3_0() -> bool:
+    return mode["old"] in (True, "3.0")
 
 
 def mode_from_env() -> dict:
@@ -153,6 +169,10 @@ def mode_from_env() -> dict:
         changes["transcript"] = os.environ["FAKE_TRANSCRIPT"]
     if "FAKE_FOLLOW_UP" in os.environ:
         changes["follow_up"] = os.environ["FAKE_FOLLOW_UP"]
+    if "FAKE_REVIEW" in os.environ:
+        changes["review"] = os.environ["FAKE_REVIEW"]
+    if os.getenv("FAKE_UPDATES") == "0":
+        changes["updates"] = False
     return changes
 
 
@@ -162,6 +182,9 @@ def endpoint_name(path: str):
              "/resume/read": "resume"}
     if path.startswith("/interview/history/"):
         return "history"
+    change = re.fullmatch(r"/interview/[^/]+/(redo|review|summary)", path)
+    if change:
+        return "store_summary" if change[1] == "summary" else change[1]
     return fixed.get(path) or ("interview" if path.startswith("/interview/") else None)
 
 
@@ -173,9 +196,9 @@ class SwitchMiddleware:
 
     async def __call__(self, scope, receive, send):
         name = endpoint_name(scope["path"]) if scope["type"] == "http" and scope["method"] != "OPTIONS" else None
-        if name in ("followup", "resume") and mode["old"]:
+        if (name in ("followup", "resume") and is_3_0()) or (name in ("redo", "review", "store_summary") and mode["old"]):
             # An address that does not exist, so the app itself answers 404 with its usual headers.
-            return await self.inner({**scope, "path": "/not-in-3.0", "raw_path": b"/not-in-3.0"}, receive, send)
+            return await self.inner({**scope, "path": "/not-in-old", "raw_path": b"/not-in-old"}, receive, send)
         if name:
             with lock:
                 delay = mode["delay"].get(name, 0)
@@ -184,6 +207,7 @@ class SwitchMiddleware:
                 if failing:
                     plan["times"] -= 1
             planned_failure.set((plan["status"], plan["retry_after"]) if failing else None)
+            in_review.set(name == "review")
             if delay:
                 await asyncio.sleep(delay)
         await self.inner(scope, receive, send)
@@ -205,7 +229,7 @@ real_generate, real_evaluate, real_read = (
 
 
 def generate_or_old(*args, **kwargs):
-    if not mode["old"]:
+    if not is_3_0():
         return real_generate(*args, **kwargs)
     plan = real_generate(*args)
     for question in plan["questions"]:
@@ -214,7 +238,7 @@ def generate_or_old(*args, **kwargs):
 
 
 def evaluate_or_old(**kwargs):
-    if mode["old"]:
+    if is_3_0():
         if kwargs["question_type"] == "company":
             raise main_module.HTTPException(422, "Something in this request wasn't right. Please refresh the page and try again.")
         for name in ("follow_up", "company_name", "company_about"):
@@ -267,17 +291,21 @@ def column_value(row: dict, column: str):
 
 
 class FakeQuery:
-    """select/insert/eq/order/limit/single row reads on one in-memory table, as one signed-in user."""
+    """select/insert/update/eq/order/limit/single row reads on one in-memory table, as one signed-in user."""
 
     def __init__(self, rows, user_id):
         self.rows, self.user_id = rows, user_id
-        self.filters, self.new_rows, self.sort, self.max_rows = [], None, None, None
+        self.filters, self.new_rows, self.changes, self.sort, self.max_rows = [], None, None, None, None
 
     def select(self, *_):
         return self
 
     def insert(self, rows):
         self.new_rows = rows if isinstance(rows, list) else [rows]
+        return self
+
+    def update(self, changes):
+        self.changes = json.loads(json.dumps(changes))
         return self
 
     def eq(self, column, value):
@@ -293,7 +321,7 @@ class FakeQuery:
         return self
 
     def execute(self):
-        if planned_failure.get():
+        if planned_failure.get() and not in_review.get():
             raise APIError({"message": "SECRET database text", "code": "57014"})
         if self.new_rows is not None:
             added = []
@@ -307,6 +335,12 @@ class FakeQuery:
             return SimpleNamespace(data=copy.deepcopy(added))
         found = [r for r in self.rows if r["user_id"] == self.user_id
                  and all(str(column_value(r, c)) == str(v) for c, v in self.filters)]
+        if self.changes is not None:
+            if not mode["updates"]:  # what the real database does without a rule: no error, no rows
+                return SimpleNamespace(data=[])
+            with lock:
+                for row in found:
+                    row.update(copy.deepcopy(self.changes))
         if self.sort:
             found.sort(key=lambda r: r[self.sort[0]], reverse=self.sort[1])
         return SimpleNamespace(data=copy.deepcopy(found[:self.max_rows]))
@@ -484,6 +518,16 @@ def fake_evaluation(prompt: str) -> dict:
     }
 
 
+def fake_review(prompt: str) -> dict:
+    item_id = re.search(r'THE CHECKLIST ITEM: "(\w+)"', prompt).group(1)
+    first = int(re.search(r"FIRST MARK: (\d)", prompt).group(1))
+    pointed = _between(prompt, 'is a part of the answer):\n"""', '"""')
+    shows_it = item_id not in SIGNALS or re.search(SIGNALS[item_id], pointed, re.IGNORECASE)
+    raised = mode["review"] == "raise" or (mode["review"] == "auto" and bool(shows_it))
+    return {"mark": 2 if mode["review"] == "raise" else first + raised,
+            "missing": "Say in one sentence what you did or what came out of it."}
+
+
 def fake_summary(prompt: str) -> dict:
     results = json.loads(_between(prompt, "Per-question results:\n", "\n\nRubric areas"))
     scores = [r["score"] or 0 for r in results]
@@ -514,6 +558,8 @@ class FakeLLM:
             data = fake_evaluation(prompt)
         elif "whether to ask ONE follow-up" in prompt:
             data = fake_follow_up(prompt)
+        elif "questions ONE mark" in prompt:
+            data = fake_review(prompt)
         elif "end-of-session summary" in prompt:
             data = fake_summary(prompt)
         else:
@@ -542,9 +588,15 @@ JD = ("Junior Python Developer\nBuild REST APIs in Python and FastAPI\n"
       "Write SQL queries for PostgreSQL\nWork with a small team and use Git every day")
 
 
-def _past_result(question, q_type, skill, answer):
-    result = evaluate_module.evaluate_answer(question, answer, JD, "fresher", q_type, skill, answer_duration=35)
-    return {**result, "question": question, "answer": answer}
+def _past_result(question, q_type, skill, answer, follow_up=None):
+    result = evaluate_module.evaluate_answer(question, answer, JD, "fresher", q_type, skill, answer_duration=35, follow_up=follow_up)
+    return {**result, "question": question, "answer": answer, **({"follow_up": follow_up} if follow_up else {})}
+
+
+def _not_scored(question, q_type, skill, answer):
+    """What the browser saves when scoring failed."""
+    return {"status": "not_scored", "final_score": None, "question": question, "answer": answer, "question_type": q_type,
+            "skill": skill, "rubric": [], "strengths": [], "fixes": [], "delivery": None}
 
 
 def seed_interviews() -> list:
@@ -556,8 +608,18 @@ def seed_interviews() -> list:
                  ("How would you make a slow SQL query faster?", "technical", "SQL"),
                  ("Tell me about a time you had to learn something quickly.", "behavioral", "Learning fast")]
         results = [_past_result(*q, a) for q, a in zip(asked, answers)]
+        newest = days_ago == 2
+        if newest:
+            asked += [("Tell me about a time you worked in a team.", "behavioral", "Teamwork"),
+                      ("When would you not choose Python for a project?", "technical", "Python")]
+            results += [
+                _past_result(*asked[3], "We made an app for our college fest. Everyone helped a lot. It was a good experience for us.",
+                             {"question": 'You said "Everyone helped a lot". What did you do yourself?',
+                              "answer": "I made the login page and I fixed the bugs on the last day. Around 300 people used it."}),
+                _not_scored(*asked[4], "I would not choose Python for a mobile app, because Kotlin has better support there."),
+            ]
         results[0]["session"] = {
-            "summary": evaluate_module.summarize_session(results, "Junior Python Developer", "fresher"),
+            "summary": evaluate_module.summarize_session(results, "Junior Python Developer", "fresher") if newest else None,
             "must_have_skills": ["Python", "FastAPI", "SQL", "Git"],
         }
         rows.append({
@@ -565,7 +627,7 @@ def seed_interviews() -> list:
             "interview_type": "mixed", "difficulty": "fresher",
             "questions": [{"question": q, "type": t, "skill": s, "jd_reason": "", "what_to_look_for": "",
                            "ideal_answer_points": []} for q, t, s in asked],
-            "results": results, "overall_score": round(sum(r["final_score"] for r in results) / len(results), 1),
+            "results": results, "overall_score": average_score(results),
             "created_at": (now - timedelta(days=days_ago)).isoformat(),
         })
     # The first version of the app saved plain-text questions and different result fields.
@@ -595,7 +657,7 @@ main_module.generate_interview, main_module.evaluate_answer, main_module.read_re
 transcribe_module.client = SimpleNamespace(
     audio=SimpleNamespace(transcriptions=SimpleNamespace(create=fake_transcription)))
 app.add_middleware(SwitchMiddleware)
-started_old = os.getenv("FAKE_OLD", "") not in ("", "0")
+started_old = {"": False, "0": False, "3.1": "3.1"}.get(os.getenv("FAKE_OLD", ""), True)
 set_mode(mode_from_env())
 
 
@@ -604,9 +666,9 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="MockUp API with fake outside services")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--old", action="store_true", help="behave like backend 3.0")
+    parser.add_argument("--old", nargs="?", const="3.0", choices=("3.0", "3.1"), help="behave like an older backend")
     options = parser.parse_args()
     if options.old:
-        started_old = True
-        set_mode({"old": True})
+        started_old = options.old
+        set_mode({"old": options.old})
     uvicorn.run(app, host="127.0.0.1", port=options.port)

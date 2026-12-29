@@ -8,7 +8,7 @@ Errors are `{"detail": "<sentence safe to show a student>"}`:
 429 and 503 carry a `Retry-After` header in seconds. Raw exception text is never sent; it is logged.
 
 ## GET /
-`{"status": "MockUp API is live", "version": "3.1"}`
+`{"status": "MockUp API is live", "version": "3.2"}`
 
 ## POST /questions/generate
 In: `job_description, interview_type (technical|behavioral|mixed), difficulty (fresher|mid|senior), count (3-10)`, and optional `resume` (text, at most 20,000 characters), `company_name` (at most 80), `company_about` (text of the company's About page, at most 20,000)
@@ -50,6 +50,26 @@ Out: `{"history": [interview, ...]}`, newest first.
 ## GET /interview/{id}
 Out: `{"interview": interview}`; 404 when it does not exist or belongs to someone else.
 
+## Changing a saved interview
+All three load the student's own interview, change one part of it and store it again. 404 when it is not theirs.
+`saved: false` = the database did not allow the change (the update rule in `backend/sql/interviews_update.sql` is missing). The answer is still useful, so show it and say that it was not stored.
+
+### POST /interview/{id}/redo
+In: `index` (question, from 0), `client_id` (one per redo, reused on every retry), `result` (a result plus `question` and `answer`, as in results[]; `status` answered or not_answered, never not_scored).
+Out: `{"saved": bool, "redos": [result, ...]}` (only the stored ones). At most 3 per question, a fourth is 422. `result` is at most 100,000 characters as JSON. The first answer, its score and `overall_score` never change. The redo's score is recalculated from its marks when it has the current checklist.
+
+### POST /interview/{id}/review
+"Question this mark." In: `index`, `attempt` (0 = first answer, 1-3 = that redo), `item_id` (rubric item with mark 0 or 1), `quote` (the student's own words that the marker missed), `reason` (optional, at most 500 characters).
+Out: `{"saved": bool, "changed": bool, "reply": "...", "item": <rubric item>, "final_score": x, "overall_score": x}`
+- 422 with a clear sentence when `quote` is not in that answer (or its follow-up answer), or the mark is already full.
+- A mark can only stay or go up, and only on the words the student pointed at: they become the evidence. `reason` explains, it is not evidence. The score is recalculated by the code from the marks.
+- `quote` can hold several sentences, one per line: at most 4,000 characters and 40 lines, and at least 3 words in total (2 for a closing question) unless the answer is shorter. A raised item's `evidence` is exactly the picked pieces, one per line, in the order of the answer.
+- A redo that is not stored can't be reviewed.
+- One review per item and attempt. Asking again gives the first decision back, without a new AI call.
+
+### PUT /interview/{id}/summary
+In: `summary` (as from /evaluate/summary). Out: `{"saved": bool}`. For interviews saved without one; an earlier one is replaced. Each text is at most 2,000 characters.
+
 ## Shapes the frontend stores
 **interview** = one row of the `interviews` table:
 `{id, role_name, job_description, interview_type, difficulty, questions[], results[], overall_score, created_at}`
@@ -57,7 +77,9 @@ Out: `{"interview": interview}`; 404 when it does not exist or belongs to someon
 **results[]** = the `/evaluate` result plus `question` and `answer` (the text). Additions:
 - `status: "not_scored"` = the student answered but scoring failed. `final_score: null`. Left out of the average and never shown as 0.
 - `follow_up {question, answer}` when one was asked (`answer: ""` = skipped), `hints_used` (0-3) in practice mode, and `source` of the question.
+- `redos[]`, at most 3 = a full result each, with `client_id` and `created_at`. `overall_score` and the history count the first answers only.
+- `reviews[]` on a result or redo = `{item_id, quote, reason, reply, from, to, created_at}` (`from` and `to` are marks).
 - `results[0].session = {client_id, summary, must_have_skills[], support (practice|interview), company_name}` = session-level data, kept here because the table has no column for it. Older rows do not have it.
 
 ## Deploying
-Deploy the frontend first, then the backend. The current frontend works with older backends and says what is missing: with 3.0 there are no resume, company or follow-up questions, with 2.0 also no voice. The 3.0 frontend works with the 3.1 backend. The 2.0 frontend does not work with 3.x, because it sends no login. The database rules in `backend/sql/interviews_rls.sql` have steps before and after; see the README.
+Deploy the frontend first, then the backend. The current frontend works with older backends and says what is missing: with 3.1 redone answers, reviews and late summaries cannot be stored, with 3.0 there are no resume, company or follow-up questions, with 2.0 also no voice. The 3.0 frontend works with the 3.1 backend. The 2.0 frontend does not work with 3.x, because it sends no login. The database rules in `backend/sql/interviews_rls.sql` have steps before and after; see the README.

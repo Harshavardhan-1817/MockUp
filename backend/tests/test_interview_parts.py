@@ -393,7 +393,7 @@ def test_the_old_fake(client, mode):
                                                      "resume": RESUME, "company_name": "Zoho"}).json()["questions"]
     assert all("source" not in q for q in asked) and {q["type"] for q in asked} == {"intro", "technical", "behavioral"}
     mode(reset=True)
-    assert client.get("/").json()["version"] == "3.1"
+    assert client.get("/").json()["version"] == "3.2"
 
 
 def test_pasted_resume_loses_contacts_with_unusual_spaces():

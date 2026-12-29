@@ -62,7 +62,7 @@ export default function Landing({ user }) {
                 <li><b>A blank answer gets 0.</b> A few honest sentences can earn more.</li>
                 <li><b>If scoring fails, we say so.</b> That answer is left out of your average. It is never counted as a zero.</li>
               </ul>
-              <p className="lp-small">It is still an AI, so it can misjudge an answer. That is why you see the reason for every mark.</p>
+              <p className="lp-small">It is still an AI, so it can misjudge an answer. That is why you see the checklist behind each score. If you think a mark is unfair, tap the words that show it and the AI looks at that mark again. It can go up or stay, never down.</p>
             </div>
             <div className="lp-marks">
               <h3>Checklist for the sample answer</h3>
@@ -78,7 +78,7 @@ export default function Landing({ user }) {
               <li><b>Paste the job description.</b> Add your resume and the company’s name if you like, for questions about your own projects and about the company.</li>
               <li><b>Answer one question at a time.</b> Speak in any modern browser, or type if you can’t talk right now. When an answer is vague, the interviewer may ask a follow-up about something you said. Stuck? Practice mode has hints, and they don’t change your score.</li>
               <li><b>Read your marked answers.</b> See what to fix first, and your own answer rewritten. Keep what is true, and fill in the [brackets] with facts only you know. If you pasted the company’s About page, you also see how your facts compare with it.</li>
-              <li><b>Try again.</b> Old results stay on your dashboard, so you can reopen them or practise the same role again.</li>
+              <li><b>Redo the weak ones.</b> Answer one question again, up to three times, and see both scores and what you now cover. Your first score stays, and so do old results on your dashboard.</li>
             </ol>
           </div>
           <figure className="lp-paper">

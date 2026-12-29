@@ -62,7 +62,8 @@ on public.interviews for insert
 to authenticated
 with check (auth.uid()::text = user_id::text);
 
--- There is no update or delete policy on purpose: the app does neither.
+-- There is no delete policy on purpose: the app never deletes an interview. The rule for
+-- changing one (redone answers, from backend 3.2 on) is in interviews_update.sql.
 
 commit;
 
@@ -76,8 +77,9 @@ commit;
 -- Policies ADD UP: a row is visible if ANY policy allows it. One old, broad policy
 -- (such as "Enable read access for all users", where the condition is just `true`)
 -- keeps everything open, whatever step 2 added. So every policy from the list in
--- step 1 has to go, except the two "Students ..." ones. Write one line per policy,
--- with its exact name, and remove the two dashes in front:
+-- step 1 has to go, except the "Students ..." ones: two from step 2, and a third if you
+-- ran interviews_update.sql. Write one line per policy, with its exact name, and remove
+-- the two dashes in front:
 
 -- drop policy "Enable read access for all users" on public.interviews;
 -- drop policy "Enable insert for all users" on public.interviews;
@@ -95,7 +97,8 @@ alter table public.interviews enable row level security;
 -- STEP 5. Check
 -- ---------------------------------------------------------------------------
 -- Run both queries from step 1 again. Expected: rls_enabled = true, and exactly the
--- two policies from step 2. Then finish one interview in the app and open the
+-- two policies from step 2, plus "Students update their own interviews" if you ran
+-- interviews_update.sql. Then finish one interview in the app and open the
 -- dashboard: the new interview must be there, along with the older ones.
 
 

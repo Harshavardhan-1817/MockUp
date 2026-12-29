@@ -1,6 +1,7 @@
 """Scoring, summaries, JSON calls and transcript cleaning, without the web layer."""
 
 import json
+import time
 from types import SimpleNamespace
 
 import groq
@@ -188,6 +189,21 @@ def test_false_quotes_are_refused(quote):
 ])
 def test_quotes_come_back_in_the_students_own_words(quote, answer, found):
     assert evaluate.find_quote(quote, answer) == found
+
+
+@pytest.mark.parametrize("quote", [
+    "we go " * 650 + "zz qq", "we go " * 7 + "zz qq " + "we go " * 7, "wego " * 1200 + "zz", "... ".join(["we go zz"] * 500), "we go zz ... " * 9 + "qq go we",
+])
+def test_repetitive_text_is_looked_up_in_bounded_time(quote):
+    start = time.process_time()
+    assert evaluate.find_quote(quote, ("we go " * 4000)[:19_998]) == ""
+    assert time.process_time() - start < 0.5
+
+
+def test_a_slip_in_a_very_long_answer_is_still_found():
+    answer = " ".join(f"I built part {i} of the project and I tested it with my team." for i in range(330))
+    assert evaluate.find_quote("I built part 329 of the projects and I tested it with my team", answer) == "I built part 329 of the project and I tested it with my team"
+    assert evaluate.find_quote("java script then " * 1200, "javascript then " * 1200)  # no recursion per word
 
 
 def test_short_quotes_are_fine_for_a_closing_question(monkeypatch):
