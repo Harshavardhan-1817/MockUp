@@ -1094,7 +1094,7 @@ const journeys = {
     // Headless Chromium has no voices of its own, so note what it is asked to say.
     await page.addInitScript(() => {
       window.said = []
-      window.speechSynthesis.speak = (u) => { window.said.push(u.text); setTimeout(() => { u.onstart?.(); u.onend?.() }, 50) }
+      window.speechSynthesis.speak = (u) => { window.said.push(u.text); setTimeout(() => u.onstart?.(), 50); setTimeout(() => u.onend?.(), 700) }
     })
     const slow = await s.hold('**/speak')
     await s.setup()
@@ -1108,6 +1108,12 @@ const journeys = {
     assert.equal(asked.length, 1, 'a replay uses the same sound')
     await s.button('Stop reading').click()
     await page.getByText('Your turn').waitFor()
+    await page.getByLabel("Interviewer's voice").selectOption('diana')
+    await page.getByText('Reading the question aloud').waitFor()
+    assert.equal(asked.length, 2)
+    assert.equal(asked[1], asked[0], 'the same question in another voice')
+    await s.button('Stop reading').click()
+    asked.length = 1
     await s.button('Type instead').click() // the next question is fetched meanwhile
     await page.waitForFunction(() => document.querySelector('textarea'))
     for (let i = 0; i < 50 && asked.length < 2; i++) await page.waitForTimeout(50)
@@ -1120,6 +1126,7 @@ const journeys = {
     assert.deepEqual(await page.evaluate(() => window.said), [], 'still the natural voice')
     await s.type(2)
     await s.question(3)
+    await page.getByText("Reading in your browser's voice").waitFor()
     await page.getByText('Your turn').waitFor()
     assert.ok((await page.evaluate(() => window.said)).length > 0, 'the browser read question 3')
     const before = asked.length

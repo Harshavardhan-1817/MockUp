@@ -68,8 +68,10 @@ export const api = {
       throw e
     })
   },
+  /** The voices to choose from: [{id, name}], the default first. Empty when there is no choice. */
+  voices: (owner) => request(owner, { url: '/voices', timeout: 20000 }).then(d => (Array.isArray(d?.voices) ? d.voices : []), () => []),
   /** The question as sound. Backends before 3.3 can't (404); voice.js then uses the browser's voice. */
-  speak: (owner, text) => request(owner, { method: 'post', url: '/speak', data: { text }, responseType: 'blob', timeout: 20000 }),
+  speak: (owner, text, voice) => request(owner, { method: 'post', url: '/speak', data: { text, voice }, responseType: 'blob', timeout: 20000 }),
   /** Text of a PDF resume: {text, shortened}. */
   readResume: (owner, file) => {
     const form = new FormData()
