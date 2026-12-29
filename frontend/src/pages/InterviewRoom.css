@@ -40,6 +40,7 @@
 .rm-meta span:first-child { color: var(--room-text); font-weight: 600; }
 .rm-ask h1 { font-size: clamp(1.5rem, 3.2vw, 2.4rem); font-weight: 650; line-height: 1.16; margin: 8px 0 16px; overflow-wrap: anywhere; }
 .rm-ask h1.is-long { font-size: clamp(1.3rem, 2.4vw, 1.8rem); line-height: 1.28; }
+.rm-fallback { flex-basis: 100%; }
 .rm-tools { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
 .rm-speed { padding: 0; }
 .rm-speed select { min-height: 44px; padding: 8px 10px; border-radius: var(--r); border: 1.5px solid var(--room-line); background: var(--room); color: var(--room-dim); font-weight: 550; cursor: pointer; }

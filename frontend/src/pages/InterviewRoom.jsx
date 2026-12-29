@@ -50,6 +50,7 @@ export default function InterviewRoom({ user }) {
   const [room] = useState(() => openRoom(user.id, launch, key))
   const [voice] = useState(() => createVoice(user.id))
   const [voices, setVoices] = useState([])
+  const [browserReads, setBrowserReads] = useState(false) // the last question was read by the browser, not by a chosen voice
   useEffect(() => {
     let over = false
     api.voices(user.id).then(found => { if (!over) setVoices(found) })
@@ -207,6 +208,8 @@ export default function InterviewRoom({ user }) {
               room={room}
               voice={voice}
               voices={voices}
+              browserReads={browserReads}
+              setBrowserReads={setBrowserReads}
               session={session}
               main={asking}
               resumed={resumedAt === turn}
@@ -302,7 +305,7 @@ function Hints({ hints, shown, onMore }) {
 /* One question or follow-up, from reading it aloud to handing the answer over.
    ready -> (thinking) -> opening -> recording -> transcribing -> next question
    with review, failed and typing as the ways out when voice does not work. */
-function Stage({ room, voice, voices, session, main, resumed, setUnsaved, micProblem, setMicProblem }) {
+function Stage({ room, voice, voices, browserReads, setBrowserReads, session, main, resumed, setUnsaved, micProblem, setMicProblem }) {
   const followUp = main?.followUp // `main` is the answer this follow-up is about
   const index = main ? main.index : session.currentQ
   const question = session.questions[index]
@@ -359,7 +362,7 @@ function Stage({ room, voice, voices, session, main, resumed, setUnsaved, micPro
     voiceRef.current = voice.speak(asked, {
       who: by,
       speed: atSpeed,
-      onStart: ({ natural }) => setAudible(natural ? 'natural' : 'browser'),
+      onStart: ({ natural }) => { setAudible(natural ? 'natural' : 'browser'); setBrowserReads(!natural) },
       onEnd: (reason) => {
         setReading(false)
         if (reason === 'blocked') setOpening(n => `${n} Press Replay to hear the question.`.trim())
@@ -603,7 +606,9 @@ function Stage({ room, voice, voices, session, main, resumed, setUnsaved, micPro
                   <option value="faster">Faster</option>
                 </select>
               </label>
-              {voices.length > 1 && (
+              {/* a choice that changes nothing made three voices sound the same */}
+              {voices.length > 0 && browserReads && <p className="rm-small rm-fallback" role="status">Our interviewer voices aren&apos;t available right now, so your browser&apos;s own voice is reading.</p>}
+              {voices.length > 1 && !browserReads && (
                 <label className="rm-tool rm-speed">
                   <span className="sr-only">Interviewer&apos;s voice</span>
                   {/* reads the question again, so the voices can be compared */}
