@@ -174,6 +174,15 @@ const journeys = {
     const scores = await s.scores()
     assert.equal(scores[2], '0.0')
     assert.equal(await s.page.locator('.sc-score .hand').textContent(), mean(scores))
+    await s.page.locator('.sc-next').getByText('Question 3 scored 0 because it has no real answer.').waitFor()
+    // The points shown for each question add up to what is missing from its score.
+    for (const n of [1, 2]) {
+      const question = s.page.locator(`#question-${n}`)
+      const lost = (await question.locator('.ck-line span:not(.sr-only)').allTextContents()).map(t => Number(/−([\d.]+)/.exec(t)?.[1] || 0))
+      assert.ok(Math.abs(10 - lost.reduce((a, b) => a + b, 0) - Number(scores[n - 1])) < 0.35, `points of question ${n}: ${lost} for ${scores[n - 1]}`)
+      if (Number(scores[n - 1]) < 10) assert.match(await question.locator('.sc-cost').textContent(), /^Where the points went: .+ −\d/)
+    }
+    assert.equal(await s.page.locator('#question-3 .sc-cost').count(), 0)
   },
   'refresh keeps answers and the draft': async (s) => {
     await s.setup()

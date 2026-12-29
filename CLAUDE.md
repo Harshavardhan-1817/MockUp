@@ -20,7 +20,7 @@ AI mock interviews for students. React + Vite frontend (Vercel), FastAPI backend
 - Tell the student when something fails and what to do next, where they can see it on a small phone, before going on without something they gave: notes below the fixed bottom button and an error inside a closed section were missed, and Start went on without the resume.
 - Pin every backend dependency in requirements.txt: loose versions made Render's build time out.
 - Do not rely on the browser's speech recognition: Brave blocks it and it mishears Indian accents.
-- Never put facts in an improved answer that the student did not say: use [brackets] for them to fill in.
+- Never put facts or events in an improved answer or a tip that the student did not say: use [brackets] for them to fill in, and check every AI text that speaks for the student. Tips were not checked, and one real scorecard told a student who had no story that they met a professor.
 - Make each side work with the other's previous version: Vercel and Render deploy at different times, and new code broke against old in both directions.
 - Tie interview data to the signed-in user and drop it, including requests still running, when the user changes: browser history state and a finishing interview leaked to the next user.
 - Make saves safe to repeat, with one id reused on every retry: a lost reply plus a retry created duplicate interviews.

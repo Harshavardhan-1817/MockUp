@@ -3,12 +3,15 @@ import { flushSync } from 'react-dom'
 import { attemptName, attemptsOf, latestOf, MAX_REDOS, redosUsed } from '../lib/attempts'
 import { TYPE_LABELS } from '../lib/levels'
 import { markUp } from '../lib/markup'
+import { costliest, lostPoints } from '../lib/points'
 import { AttemptScores, AttemptSwitch, BeforeAfter } from './Attempts'
 import { Checklist } from './Checklist'
 import { CompanyCheck } from './CompanyCheck'
 import { LooseNotes, MarkedAnswer } from './MarkedAnswer'
 import { RedoNote } from './RedoNote'
 import { ReviewMark } from './ReviewMark'
+
+const COSTS_SHOWN = 3
 
 const goodOf = (a) => (a.strengths.length || !a.old.good ? a.strengths : [{ quote: '', why: a.old.good }])
 const fixesOf = (a) => (a.fixes.length || !a.old.missing ? a.fixes : [{ quote: '', issue: a.old.missing, fix: '' }])
@@ -36,6 +39,7 @@ export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggl
   const facts = [TYPE_LABELS[r.question_type], r.skill && r.skill.toLowerCase() !== 'general' && r.question_type !== 'company' && r.skill, r.source === 'resume' && 'From your resume'].filter(Boolean)
   const first = fixesOf(latest)[0]
   const line = lineOf(latest)
+  const cost = latest.final_score > 0 ? costliest(latest) : [] // at 0 every point went
   const redone = newest > 0
   const bodyId = `marked-${n}`
   const questionable = (a) => !!interviewId && !a.unstored && a.status === 'answered' && !!(a.answer || a.follow_up?.answer)
@@ -61,6 +65,7 @@ export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggl
       <RedoNote user={user} redo={pending} />
       {redone && <BeforeAfter r={r} id={`q-change-${n}`} next={next} alone={alone} onNext={onNext} />}
       {line && <p>{line}</p>}
+      {cost.length > 0 && <p className="sc-cost"><b>Where the points went:</b> {cost.slice(0, COSTS_SHOWN).map(c => `${c.label} −${c.points.toFixed(1)}`).join(', ')}{cost.length > COSTS_SHOWN && `, and ${cost.length - COSTS_SHOWN} more in the checklist`}.</p>}
       {first && (
         <div className="sc-first">
           <h4>What to fix first</h4>
@@ -154,7 +159,7 @@ export function Attempt({ a, company, isNewest, review, checklistId, checklistOp
         {a.rubric.length > 0 && !blank && (
           <details id={checklistId} className="sc-checklist" open={opened ?? (checklistOpen || a.reviews.length > 0)} onToggle={e => setOpened(e.currentTarget.open)}>
             <summary>Checklist <span>{covered} of {a.rubric.length} fully covered</span></summary>
-            <Checklist items={a.rubric}>{review}</Checklist>
+            <Checklist items={a.rubric} lost={lostPoints(a)}>{review}</Checklist>
           </details>
         )}
         {blank && a.rubric.length > 0 && (
