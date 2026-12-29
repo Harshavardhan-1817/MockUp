@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { supabase } from '../supabase'
 import { authErrorText } from '../lib/authErrors'
+import { useAuthSubmit } from '../lib/useAuthSubmit'
 import { Logo } from './ui'
 import '../pages/Auth.css'
 
@@ -18,25 +19,70 @@ export function AuthLayout({ title, children }) {
   )
 }
 
+function EmailField({ email, setEmail }) {
+  return (
+    <div className="field">
+      <label htmlFor="email">Email</label>
+      <input id="email" name="email" className="input" type="email" autoComplete="email" inputMode="email"
+        value={email} onChange={e => setEmail(e.target.value)} required />
+    </div>
+  )
+}
+
+export function PasswordField({ password, setPassword, newPassword = false }) {
+  return (
+    <div className="field">
+      <label htmlFor="password">Password</label>
+      <input id="password" name="password" className="input" type="password"
+        autoComplete={newPassword ? 'new-password' : 'current-password'} minLength={newPassword ? 6 : undefined}
+        aria-describedby={newPassword ? 'password-hint' : undefined}
+        value={password} onChange={e => setPassword(e.target.value)} required />
+      {newPassword && <p className="hint" id="password-hint">Use 6 or more characters.</p>}
+    </div>
+  )
+}
+
+export function SubmitButton({ error, busy, action }) {
+  return (
+    <>
+      <div role="alert">{error && <p className="notice notice-bad au-error">{error}</p>}</div>
+      <button className="btn btn-primary btn-block" type="submit" disabled={busy}>
+        {busy && <span className="spinner" aria-hidden="true" />}
+        {busy ? 'One moment' : action}
+      </button>
+    </>
+  )
+}
+
+/** Asks for the email address and sends a link to set a password. Works for accounts made with Google too. */
+export function PasswordLinkForm({ email, setEmail }) {
+  const [sentTo, setSentTo] = useState('')
+  const { error, busy, submit } = useAuthSubmit(async () => {
+    const to = email.trim()
+    // The dashboard address, because Supabase already allows it for Google. supabase.js opens the password page.
+    const res = await supabase.auth.resetPasswordForEmail(to, { redirectTo: `${window.location.origin}/dashboard` })
+    if (!res.error) setSentTo(to)
+    return res
+  })
+
+  if (sentTo) return (
+    <div className="au-done" role="status">
+      <p>If <b>{sentTo}</b> has an account, a link is on its way. Open it to choose your password.</p>
+      <p className="hint">Nothing after a few minutes? Look in your spam folder.</p>
+    </div>
+  )
+
+  return (
+    <form onSubmit={submit}>
+      <EmailField email={email} setEmail={setEmail} />
+      <SubmitButton error={error} busy={busy} action="Email me a link" />
+    </form>
+  )
+}
+
 /** Google button, "or" line, and the email and password form. */
 export function AuthForm({ action, email, setEmail, password, setPassword, newPassword = false, onSubmit }) {
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-
-  const submit = async (e) => {
-    e.preventDefault()
-    if (busy) return
-    setBusy(true)
-    setError('')
-    try {
-      const { error } = await onSubmit()
-      if (error) setError(authErrorText(error))
-    } catch (e) {
-      setError(authErrorText(e))
-    } finally {
-      setBusy(false)
-    }
-  }
+  const { error, setError, busy, submit } = useAuthSubmit(onSubmit)
 
   const google = async () => {
     setError('')
@@ -58,24 +104,9 @@ export function AuthForm({ action, email, setEmail, password, setPassword, newPa
       </button>
       <p className="au-or"><span>or use your email</span></p>
       <form onSubmit={submit}>
-        <div className="field">
-          <label htmlFor="email">Email</label>
-          <input id="email" name="email" className="input" type="email" autoComplete="email" inputMode="email"
-            value={email} onChange={e => setEmail(e.target.value)} required />
-        </div>
-        <div className="field">
-          <label htmlFor="password">Password</label>
-          <input id="password" name="password" className="input" type="password"
-            autoComplete={newPassword ? 'new-password' : 'current-password'} minLength={newPassword ? 6 : undefined}
-            aria-describedby={newPassword ? 'password-hint' : undefined}
-            value={password} onChange={e => setPassword(e.target.value)} required />
-          {newPassword && <p className="hint" id="password-hint">Use 6 or more characters.</p>}
-        </div>
-        <div role="alert">{error && <p className="notice notice-bad au-error">{error}</p>}</div>
-        <button className="btn btn-primary btn-block" type="submit" disabled={busy}>
-          {busy && <span className="spinner" aria-hidden="true" />}
-          {busy ? 'One moment' : action}
-        </button>
+        <EmailField email={email} setEmail={setEmail} />
+        <PasswordField newPassword={newPassword} password={password} setPassword={setPassword} />
+        <SubmitButton error={error} busy={busy} action={action} />
       </form>
     </>
   )

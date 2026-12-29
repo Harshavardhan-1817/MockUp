@@ -137,6 +137,8 @@ The text of each question is sent to the voice service, including any resume or 
 
 The frontend's Supabase project is set in `frontend/src/supabase.js`. It must be the same project the backend uses. `backend/sql/interviews_rls.sql` holds the database access rules and `backend/sql/interviews_update.sql` the one that lets students change their own interviews. Both have instructions at the top.
 
+Sign-up and password emails are sent by Supabase. Its built-in email service only delivers to members of the Supabase organisation, so set up custom SMTP in the Supabase Auth settings before other students create accounts with an email and password. Google sign-in needs no email.
+
 ## Deploying
 
 1. **Prepare the database rules.** Run steps 1 and 2 of `backend/sql/interviews_rls.sql` in Supabase. They show the current rules and add ones that let students reach their own interviews.
