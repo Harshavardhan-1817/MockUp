@@ -111,7 +111,7 @@ DEFAULT_TRANSCRIPT = (
 # Switches
 # ---------------------------------------------------------------------------
 NAMES = ("generate", "transcribe", "evaluate", "summary", "save", "history", "interview",
-         "followup", "resume", "redo", "review", "store_summary", "speak")
+         "followup", "resume", "redo", "review", "store_summary", "speak", "voices")
 CHOICES = {"follow_up": ("never", "auto", "always"), "resume_quotes": ("real", "invented"), "old": (False, True, "3.0", "3.1"),
            "review": ("auto", "raise", "keep"), "updates": (True, False)}
 VERSION = main_module.VERSION
@@ -183,7 +183,7 @@ def mode_from_env() -> dict:
 def endpoint_name(path: str):
     fixed = {"/questions/generate": "generate", "/transcribe": "transcribe", "/evaluate": "evaluate",
              "/evaluate/summary": "summary", "/interview/save": "save", "/follow-up": "followup",
-             "/resume/read": "resume", "/speak": "speak"}
+             "/resume/read": "resume", "/speak": "speak", "/voices": "voices"}
     if path.startswith("/interview/history/"):
         return "history"
     change = re.fullmatch(r"/interview/[^/]+/(redo|review|summary)", path)
@@ -200,7 +200,7 @@ class SwitchMiddleware:
 
     async def __call__(self, scope, receive, send):
         name = endpoint_name(scope["path"]) if scope["type"] == "http" and scope["method"] != "OPTIONS" else None
-        if (name in ("followup", "resume") and is_3_0()) or (name in ("redo", "review", "store_summary", "speak") and mode["old"]):
+        if (name in ("followup", "resume") and is_3_0()) or (name in ("redo", "review", "store_summary", "speak", "voices") and mode["old"]):
             # An address that does not exist, so the app itself answers 404 with its usual headers.
             return await self.inner({**scope, "path": "/not-in-old", "raw_path": b"/not-in-old"}, receive, send)
         if name:

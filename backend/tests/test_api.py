@@ -1,5 +1,6 @@
 import pytest
 
+from app import speech
 from fake_server import DEFAULT_TRANSCRIPT, JD, interviews
 
 GENERATE = {"job_description": JD, "interview_type": "mixed", "difficulty": "fresher", "count": 6}
@@ -16,7 +17,8 @@ def post_audio(client, data=b"sound", content_type="audio/webm;codecs=opus", nam
 
 
 def test_root_is_public(anonymous):
-    assert anonymous.get("/").json() == {"status": "MockUp API is live", "version": "3.3"}
+    assert anonymous.get("/").json() == {"status": "MockUp API is live", "version": "3.4",
+                                         "voice": {"provider": "groq", "last": speech._last}}
 
 
 @pytest.mark.parametrize("method,url,kwargs", [

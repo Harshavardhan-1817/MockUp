@@ -12,7 +12,7 @@ The demo runs on a free server that sleeps when nobody is using it. The first re
 - Asks about your own work if you add a resume (PDF or pasted text). Such a question only counts as a resume question when the words it is based on are really in your resume. If none came back, you are told before you start.
 - Asks one question about the company if you add its name. If you also paste its About page, your answer is compared with that text. Nothing is looked up on the internet.
 - May ask a follow-up when an answer is vague, about something you said. At most 3 per interview, and you can skip them without losing marks.
-- Reads the questions aloud in a natural female voice. If that voice isn't available, your browser's own voice reads them instead.
+- Reads the questions aloud in a natural female voice. You can choose between a few in the interview room. If that voice isn't available, your browser's own voice reads them instead.
 - Offers two modes. Practice has up to 3 hints per question, which never change the score. Interview has no hints.
 - Lets you answer out loud in any modern browser, or by typing. Spoken answers have a time limit, typed ones don't. Recordings are turned into text on the server with Whisper.
 - Marks every answer against a fixed checklist and quotes your own words as evidence.
@@ -123,7 +123,7 @@ npm run dev                     # http://localhost:5173
 | `GOOGLE_TTS_API_KEY` | backend | no | without it, Groq's voice is used |
 | `GOOGLE_TTS_VOICE` | backend | no | `en-IN-Chirp3-HD-Sulafat` |
 | `GROQ_TTS_MODEL` | backend | no | `canopylabs/orpheus-v1-english` |
-| `GROQ_TTS_VOICE` | backend | no | `hannah` (or `diana`, `autumn`) |
+| `GROQ_TTS_VOICE` | backend | no | `hannah` |
 | `VITE_API_URL` | frontend | no | `http://localhost:8000` |
 
 Follow-ups use a smaller model because the student is waiting, and because it has its own rate limit at Groq.

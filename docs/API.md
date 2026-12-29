@@ -8,7 +8,8 @@ Errors are `{"detail": "<sentence safe to show a student>"}`:
 429 and 503 carry a `Retry-After` header in seconds. Raw exception text is never sent; it is logged.
 
 ## GET /
-`{"status": "MockUp API is live", "version": "3.3"}`
+`{"status": "MockUp API is live", "version": "3.4", "voice": {"provider": "google|groq", "last": "not asked yet|ok|failed: <error type, status and code>"}}`
+`voice` shows why the natural voice is missing, for example `model_terms_required` when Groq's terms are not accepted. It is about the last call since the server started, whoever made it.
 
 ## POST /questions/generate
 In: `job_description, interview_type (technical|behavioral|mixed), difficulty (fresher|mid|senior), count (3-10)`, and optional `resume` (text, at most 20,000 characters), `company_name` (at most 80), `company_about` (text of the company's About page, at most 20,000)
@@ -27,8 +28,11 @@ Out: `{"follow_up": null}` or `{"follow_up": {"question": "...", "quote": "<the 
 null = the answer was clear enough, blank, a closing answer, or the AI could not help in time. It is an extra, so AI problems are null and never an error. One small-model call, no retry, answered within about 8 seconds.
 
 ## POST /speak
-In: `text` (a question, 1 to 1,000 characters). Out: the audio itself (`audio/mpeg` or `audio/wav`), a natural female voice. Nothing is stored.
+In: `text` (a question, 1 to 1,000 characters), `voice` (optional, an id from /voices; an unknown one gives the default). Out: the audio itself (`audio/mpeg` or `audio/wav`), a natural female voice. Nothing is stored.
 Google's voice when the backend has `GOOGLE_TTS_API_KEY`, otherwise Groq's. 429 = the provider's limit or our own daily one (30,000 characters, 8,000 per student), 503 = no voice. One try, no retry. The frontend then reads the question with the browser's voice, so a failure here never stops an interview.
+
+## GET /voices
+Out: `{"voices": [{"id": "hannah", "name": "Hannah"}, ...]}`, the default first. They belong to the provider in use. Backends before 3.4 answer 404, and the frontend then shows no choice.
 
 ## POST /transcribe
 Multipart: `audio` (webm, mp4, ogg, wav, m4a or mp3; at most 20 MB), `terms` (optional, comma-separated skill names that may be spoken).

@@ -83,7 +83,7 @@ function browserSpeak(text, { speed, onStart, onEnd }) {
       const later = (ms, fn) => { clearTimeout(timer); timer = setTimeout(fn, ms) }
       utt.onstart = () => {
         lastWord = performance.now()
-        onStart?.()
+        onStart?.({ natural: false })
         // Some browsers never fire onend: move on once the piece must be over.
         later(3000 + (piece.length * 110) / rate, next)
       }
@@ -147,7 +147,7 @@ function play(blob, { speed, onStart, onEnd, onBroken }) {
   sound.onended = () => finish(() => onEnd('ended'))
   sound.onpause = sound.onended // a phone call, or the pause key of a headset
   sound.onerror = () => finish(onBroken)
-  sound.play().then(() => { if (!over) { started = performance.now(); onStart?.() } }, (e) => {
+  sound.play().then(() => { if (!over) { started = performance.now(); onStart?.({ natural: true }) } }, (e) => {
     finish(() => (e.name === 'NotAllowedError' ? onEnd('blocked') : onBroken()))
   })
   return {
@@ -164,36 +164,37 @@ const MAX_WAIT = 6000 // for the natural voice, then the browser reads
 
 /** The interviewer's voice in one room. The sound belongs to `owner` and goes away with the room. */
 export function createVoice(owner) {
-  const sounds = new Map() // text -> promise of its sound
+  const sounds = new Map() // voice and text -> promise of the sound
   let offUntil = 0
 
-  const load = (text) => {
+  const load = (text, who) => {
+    const key = `${who}\n${text}`
     if (!('Audio' in window) || Date.now() < offUntil) return Promise.reject(new Error('no voice'))
-    if (!sounds.has(text)) {
-      const sound = api.speak(owner, text)
-      sounds.set(text, sound)
+    if (!sounds.has(key)) {
+      const sound = api.speak(owner, text, who)
+      sounds.set(key, sound)
       sound.catch(e => {
-        sounds.delete(text)
+        sounds.delete(key)
         if ([404, 405, 429, 503].includes(e.status)) offUntil = Date.now() + (e.retryAfter || 3600) * 1000
       })
     }
-    return sounds.get(text)
+    return sounds.get(key)
   }
 
   return {
     /** Fetches the sound early, so a later question starts without a wait. */
-    prepare: (text) => { load(text).catch(() => {}) },
+    prepare: (text, who = '') => { load(text, who).catch(() => {}) },
     /**
-     * Speaks text. onStart: the sound begins. onEnd gets 'ended', 'blocked' (the browser
+     * Speaks text. onStart: the sound begins, {natural: false} = in the browser's voice. onEnd gets 'ended', 'blocked' (the browser
      * wants a click first) or 'unavailable'. Neither is called after stop().
      */
-    speak: (text, { speed = 'normal', onStart, onEnd }) => {
+    speak: (text, { who = '', speed = 'normal', onStart, onEnd }) => {
       let over = false
       let current = null
       const useBrowser = () => { current = browserSpeak(text, { speed, onStart, onEnd }) }
       let timer = null
       const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('too slow')), MAX_WAIT) })
-      Promise.race([load(text), late]).then(
+      Promise.race([load(text, who), late]).then(
         (blob) => { if (!over) current = play(blob, { speed, onStart, onEnd, onBroken: useBrowser }) },
         () => { if (!over) useBrowser() },
       ).finally(() => clearTimeout(timer))

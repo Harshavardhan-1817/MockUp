@@ -49,6 +49,12 @@ export default function InterviewRoom({ user }) {
   const navigate = useNavigate()
   const [room] = useState(() => openRoom(user.id, launch, key))
   const [voice] = useState(() => createVoice(user.id))
+  const [voices, setVoices] = useState([])
+  useEffect(() => {
+    let over = false
+    api.voices(user.id).then(found => { if (!over) setVoices(found) })
+    return () => { over = true }
+  }, [user.id])
   const { session, active, waiting, offline, needLogin, elsewhere, tabCheck, finish, finishError, refused, redone, interview, offer } = useSyncExternalStore(room.subscribe, room.getState)
   // Arriving without questions means a refresh or the Resume button.
   const [resumedAt] = useState(() => (launch?.questions || !session ? null : turnOf(session)))
@@ -200,6 +206,7 @@ export default function InterviewRoom({ user }) {
               key={`${session.startedAt}-${turn}`}
               room={room}
               voice={voice}
+              voices={voices}
               session={session}
               main={asking}
               resumed={resumedAt === turn}
@@ -295,7 +302,7 @@ function Hints({ hints, shown, onMore }) {
 /* One question or follow-up, from reading it aloud to handing the answer over.
    ready -> (thinking) -> opening -> recording -> transcribing -> next question
    with review, failed and typing as the ways out when voice does not work. */
-function Stage({ room, voice, session, main, resumed, setUnsaved, micProblem, setMicProblem }) {
+function Stage({ room, voice, voices, session, main, resumed, setUnsaved, micProblem, setMicProblem }) {
   const followUp = main?.followUp // `main` is the answer this follow-up is about
   const index = main ? main.index : session.currentQ
   const question = session.questions[index]
@@ -319,10 +326,11 @@ function Stage({ room, voice, session, main, resumed, setUnsaved, micProblem, se
   const [losing, setLosing] = useState('') // 'skip' or 'type': asking before an answer is thrown away
   const [muted, setMuted] = useState(() => getPref('muted', false))
   const [speed, setSpeed] = useState(() => getPref('speed', 'normal'))
+  const [who, setWho] = useState(() => getPref('voice', '')) // '' = the default voice
   const [checkFirst, setCheckFirst] = useState(() => getPref('checkText', false))
   const [reading, setReading] = useState(() => canSpeak() && !muted && !session.draft)
 
-  const [audible, setAudible] = useState(false) // the reading has begun to sound
+  const [audible, setAudible] = useState('') // whose voice began to sound: 'natural' or 'browser'
 
   const phaseRef = useRef(phase)
   const turnRef = useRef(0) // goes up when an async step must be ignored
@@ -345,12 +353,13 @@ function Stage({ room, voice, session, main, resumed, setUnsaved, micProblem, se
     return true
   }
 
-  const readAloud = (atSpeed = speed) => {
+  const readAloud = (atSpeed = speed, by = who) => {
     voiceRef.current?.stop()
-    setAudible(false)
+    setAudible('')
     voiceRef.current = voice.speak(asked, {
+      who: by,
       speed: atSpeed,
-      onStart: () => setAudible(true),
+      onStart: ({ natural }) => setAudible(natural ? 'natural' : 'browser'),
       onEnd: (reason) => {
         setReading(false)
         if (reason === 'blocked') setOpening(n => `${n} Press Replay to hear the question.`.trim())
@@ -379,8 +388,8 @@ function Stage({ room, voice, session, main, resumed, setUnsaved, micProblem, se
   const nextAsked = !session.redo && !muted && session.questions[index + 1]?.question
   const answering = phase === 'recording' || phase === 'typing'
   useEffect(() => {
-    if (answering && nextAsked) voice.prepare(nextAsked)
-  }, [answering, nextAsked, voice])
+    if (answering && nextAsked) voice.prepare(nextAsked, who)
+  }, [answering, nextAsked, voice, who])
 
   // A step that removes the pressed button must not drop keyboard users at the top of the page.
   useEffect(() => {
@@ -540,6 +549,7 @@ function Stage({ room, voice, session, main, resumed, setUnsaved, micProblem, se
     return () => clearInterval(tick)
   }, [phase])
 
+  const canReplay = ['ready', 'typing', 'review'].includes(phase)
   const voiceWorks = canRecord()
   const micFirst = voiceWorks && !micProblem
   const waitingToAnswer = phase === 'ready' || phase === 'thinking'
@@ -547,7 +557,7 @@ function Stage({ room, voice, session, main, resumed, setUnsaved, micProblem, se
   const nearLimit = limitNote(text.length)
   const shortText = words > 0 && words < fewest
 
-  const status = reading ? (audible ? 'Reading the question aloud' : 'Getting the voice ready') : {
+  const status = reading ? ({ natural: 'Reading the question aloud', browser: "Reading in your browser's voice" }[audible] || 'Getting the voice ready') : {
     ready: 'Your turn', thinking: 'Thinking time', opening: 'Waiting for your microphone', recording: 'Listening',
     transcribing: 'Writing down what you said', failed: 'Your recording is kept', review: 'Check your answer', typing: 'Type your answer', sent: 'Saved',
   }[phase]
@@ -581,7 +591,7 @@ function Stage({ room, voice, session, main, resumed, setUnsaved, micProblem, se
             <>
               {reading
                 ? <button className="btn rm-tool" onClick={stopReading}><Icon name="stop" />Stop reading</button>
-                : <button className="btn rm-tool" onClick={replay} disabled={muted || !['ready', 'typing', 'review'].includes(phase)}><Icon name="replay" />Replay</button>}
+                : <button className="btn rm-tool" onClick={replay} disabled={muted || !canReplay}><Icon name="replay" />Replay</button>}
               <button className="btn rm-tool" aria-pressed={muted} onClick={() => { setMuted(!muted); setPref('muted', !muted); if (!muted) stopReading() }}>
                 <Icon name={muted ? 'muted' : 'speaker'} />{muted ? 'Voice off' : 'Voice on'}
               </button>
@@ -593,6 +603,15 @@ function Stage({ room, voice, session, main, resumed, setUnsaved, micProblem, se
                   <option value="faster">Faster</option>
                 </select>
               </label>
+              {voices.length > 1 && (
+                <label className="rm-tool rm-speed">
+                  <span className="sr-only">Interviewer&apos;s voice</span>
+                  {/* reads the question again, so the voices can be compared */}
+                  <select value={voices.some(v => v.id === who) ? who : voices[0].id} disabled={muted} onChange={(e) => { setWho(e.target.value); setPref('voice', e.target.value); if (canReplay) { setReading(true); readAloud(speed, e.target.value) } }}>
+                    {voices.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
+                  </select>
+                </label>
+              )}
             </>
           )}
           {why && (

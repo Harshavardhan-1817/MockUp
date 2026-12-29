@@ -22,11 +22,13 @@ from app.resume import MAX_PDF_BYTES, RESUME_MAX, ReaderBusy, UnreadableResume, 
 from app.review import QUOTE_MAX, REASON_MAX, add_review, earlier_review, review
 from app.saved import MAX_REDOS, NotPossible, Summary, add_redo, clean_redo, set_summary
 from app.speech import speak
+from app.speech import state as voice_state
+from app.speech import voices
 from app.transcribe import MAX_AUDIO_BYTES, UnreadableAudio, audio_extension, transcribe
 
 log = logging.getLogger("mockup.api")
 
-VERSION = "3.3"
+VERSION = "3.4"
 app = FastAPI(title="MockUp API", version=VERSION)
 
 SignedIn = Annotated[User, Depends(current_user)]
@@ -105,6 +107,7 @@ class FollowUpRequest(BaseModel):
 
 class SpeakRequest(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=SPEAK_MAX)]
+    voice: str = Field("", max_length=100)
 
 
 class EvaluateRequest(BaseModel):
@@ -250,7 +253,7 @@ def database_error(e: Exception, action: str) -> HTTPException:
 # ---------------------------------------------------------------------------
 @app.get("/")
 def root():
-    return {"status": "MockUp API is live", "version": VERSION}
+    return {"status": "MockUp API is live", "version": VERSION, "voice": voice_state()}
 
 
 @app.post("/questions/generate")
@@ -288,9 +291,14 @@ def ask_follow_up(req: FollowUpRequest, user: SignedIn):
     return {"follow_up": follow_up(**req.model_dump())}
 
 
+@app.get("/voices")
+def voice_names(user: SignedIn):
+    return {"voices": [{"id": v, "name": v.split("-")[-1].capitalize()} for v in voices()]}
+
+
 @app.post("/speak")
 def speak_question(req: SpeakRequest, user: SignedIn):
-    audio, kind = speak(req.text, user.id)
+    audio, kind = speak(req.text, user.id, req.voice)
     return Response(audio, media_type=kind, headers={"Cache-Control": "no-store"})
 
 
