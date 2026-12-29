@@ -14,6 +14,7 @@ import { LoadError } from '../components/LoadError'
 import { LoseDialog } from '../components/LoseDialog'
 import { Attempt, MarkedQuestion } from '../components/MarkedQuestion'
 import { RedoNote } from '../components/RedoNote'
+import { unlockVoice } from '../lib/voice'
 import { ScoreMark } from '../components/ScoreMark'
 import './Scorecard.css'
 
@@ -185,10 +186,14 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
   const onlyHere = results.some(r => r.redos.some(x => x.unstored === 'lost'))
   // Asks before every way out inside the app, also the logo and the back button.
   const blocker = useBlocker(({ currentLocation, nextLocation }) => onlyHere && currentLocation.pathname !== nextLocation.pathname)
-  const retrySame = () => navigate('/interview', {
-    state: own(user, { questions, jd, type, difficulty, role_name, jd_profile: { must_have_skills: session.must_have_skills }, support: session.support || 'practice', company_name: session.company_name, company_about: '' }),
-  })
+  const retrySame = () => {
+    unlockVoice()
+    navigate('/interview', {
+      state: own(user, { questions, jd, type, difficulty, role_name, jd_profile: { must_have_skills: session.must_have_skills }, support: session.support || 'practice', company_name: session.company_name, company_about: '' }),
+    })
+  }
   const redo = (r) => {
+    unlockVoice()
     const { question, redo: launch } = redoLaunch(interview, r)
     navigate('/interview', {
       state: own(user, { redo: launch, questions: [question], jd, type, difficulty, role_name, jd_profile: { must_have_skills: session.must_have_skills }, support: 'practice', company_name: session.company_name, company_about: '' }),

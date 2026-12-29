@@ -12,6 +12,7 @@ The demo runs on a free server that sleeps when nobody is using it. The first re
 - Asks about your own work if you add a resume (PDF or pasted text). Such a question only counts as a resume question when the words it is based on are really in your resume. If none came back, you are told before you start.
 - Asks one question about the company if you add its name. If you also paste its About page, your answer is compared with that text. Nothing is looked up on the internet.
 - May ask a follow-up when an answer is vague, about something you said. At most 3 per interview, and you can skip them without losing marks.
+- Reads the questions aloud in a natural female voice. If that voice isn't available, your browser's own voice reads them instead.
 - Offers two modes. Practice has up to 3 hints per question, which never change the score. Interview has no hints.
 - Lets you answer out loud in any modern browser, or by typing. Spoken answers have a time limit, typed ones don't. Recordings are turned into text on the server with Whisper.
 - Marks every answer against a fixed checklist and quotes your own words as evidence.
@@ -61,7 +62,7 @@ Both work on saved interviews. If the database doesn't allow changes yet (see [D
 | --- | --- |
 | Frontend | React, Vite, React Router, hosted on Vercel |
 | Backend | FastAPI on Python 3.10, hosted on Render |
-| AI | Groq: GPT-OSS for questions, follow-ups and marking, Whisper for speech |
+| AI | Groq: GPT-OSS for questions, follow-ups and marking, Whisper for speech, Orpheus for the voice (or Google Text-to-Speech) |
 | Login and storage | Supabase |
 
 ## Run it on your computer
@@ -119,9 +120,20 @@ npm run dev                     # http://localhost:5173
 | `GROQ_EVAL_MODEL` | backend | no | `openai/gpt-oss-120b` |
 | `GROQ_FOLLOWUP_MODEL` | backend | no | `openai/gpt-oss-20b` |
 | `GROQ_STT_MODEL` | backend | no | `whisper-large-v3-turbo` |
+| `GOOGLE_TTS_API_KEY` | backend | no | without it, Groq's voice is used |
+| `GOOGLE_TTS_VOICE` | backend | no | `en-IN-Chirp3-HD-Sulafat` |
+| `GROQ_TTS_MODEL` | backend | no | `canopylabs/orpheus-v1-english` |
+| `GROQ_TTS_VOICE` | backend | no | `hannah` (or `diana`, `autumn`) |
 | `VITE_API_URL` | frontend | no | `http://localhost:8000` |
 
 Follow-ups use a smaller model because the student is waiting, and because it has its own rate limit at Groq.
+
+### The interviewer's voice
+
+The text of each question is sent to the voice service, including any resume or answer words quoted in it. The audio is not stored.
+
+- **Groq** works with the key you already have. An admin of the Groq account must first accept the terms of `canopylabs/orpheus-v1-english` in the Groq console. Its listed limits are small (100 requests and 3,600 tokens a day for all students together), and after that the browser's voice takes over.
+- **Google** has Indian English voices and 1 million free characters a month, then costs $30 per million. Turn on the Cloud Text-to-Speech API in a Google Cloud project with billing, create an API key limited to that API, and set it as `GOOGLE_TTS_API_KEY` on Render. The backend stops at 30,000 characters a day to stay in the free part, but a restart forgets that count, so set a budget alert too.
 
 The frontend's Supabase project is set in `frontend/src/supabase.js`. It must be the same project the backend uses. `backend/sql/interviews_rls.sql` holds the database access rules and `backend/sql/interviews_update.sql` the one that lets students change their own interviews. Both have instructions at the top.
 

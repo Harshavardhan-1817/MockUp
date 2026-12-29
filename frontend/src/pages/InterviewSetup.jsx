@@ -7,6 +7,7 @@ import { MAX_CHARS, countWords, limitNote } from '../lib/limits'
 import { loadResume, watchResume } from '../lib/resume'
 import { own, owned } from '../lib/owned'
 import { canRecord, micError, openMic } from '../lib/recorder'
+import { unlockVoice } from '../lib/voice'
 import { ResumeField } from '../components/ResumeField'
 import { Spinner, TopBar } from '../components/ui'
 import './InterviewSetup.css'
@@ -165,6 +166,7 @@ export default function InterviewSetup({ user }) {
         : "We couldn't use your resume PDF, so no question will be about your resume. Add it in the resume section, or press Start interview again to go on without it.")
       return
     }
+    unlockVoice()
     busyRef.current = true
     setLoading(true)
     setError('')
@@ -195,7 +197,7 @@ export default function InterviewSetup({ user }) {
       <TopBar home="/dashboard"><Link className="btn btn-quiet" to="/dashboard">Dashboard</Link></TopBar>
       <main className="wrap wrap-narrow su">
         {unfinished && !startNew ? (
-          <Unfinished session={unfinished} onResume={() => navigate('/interview')} onStartNew={() => setStartNew(true)} />
+          <Unfinished session={unfinished} onResume={() => { unlockVoice(); navigate('/interview') }} onStartNew={() => setStartNew(true)} />
         ) : (
           <>
             <h1>Set up your interview</h1>

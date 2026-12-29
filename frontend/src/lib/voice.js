@@ -1,11 +1,15 @@
-// Reads questions aloud with the browser's own voices. Browsers differ a lot
-// here, so nothing may depend on it: onEnd always fires, once.
+// Reads questions aloud: with the natural voice from our server, or else with the
+// browser's own. Both can fail, so nothing may depend on it: onEnd always fires, once.
+import { api } from './api'
 
 export const SPEEDS = { slower: 0.78, normal: 0.95, faster: 1.15 }
-export const canSpeak = () => typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window
+const SOUND_SPEEDS = { slower: 0.85, normal: 1, faster: 1.2 } // the natural voice is already at talking speed
+const hasBrowserVoice = () => 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window
+export const canSpeak = () => 'Audio' in window || hasBrowserVoice()
 
 // Joke voices that macOS lists as plain English.
 const NOVELTY = /albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|fred|junior|ralph|kathy/i
+const FEMALE = /female|woman|google us english|neerja|heera|veena|aria|jenny|michelle|libby|sonia|maisie|zira|hazel|susan|samantha|karen|moira|tessa|kate|serena|martha|allison|\bava\b|\bemma\b|\bana\b|joelle|nicky|catherine|natasha|clara|raveena|aditi|kajal/i
 const natural = (v) => /natural|neural|online|google|enhanced|premium/i.test(v.name)
 
 function pickVoice(voices) {
@@ -13,7 +17,7 @@ function pickVoice(voices) {
   const rank = (v) => {
     const lang = v.lang.replace('_', '-').toLowerCase()
     const accent = lang.startsWith('en-in') ? 3 : lang.startsWith('en-gb') ? 2 : lang.startsWith('en-us') ? 1 : 0
-    return (natural(v) ? 10 : 0) + accent
+    return (FEMALE.test(v.name) ? 20 : 0) + (natural(v) ? 10 : 0) + accent
   }
   return english.sort((a, b) => rank(b) - rank(a))[0] || null
 }
@@ -42,12 +46,8 @@ function whenVoicesReady() {
   })
 }
 
-/**
- * Speaks text. onEnd gets 'ended', 'blocked' (the browser wants a click first)
- * or 'unavailable'. It is not called after stop().
- */
-export function speak(text, { speed = 'normal', onEnd }) {
-  if (!canSpeak()) {
+function browserSpeak(text, { speed, onStart, onEnd }) {
+  if (!hasBrowserVoice()) {
     const timer = setTimeout(() => onEnd('unavailable'))
     return { stop: () => clearTimeout(timer), level: () => 0 }
   }
@@ -83,6 +83,7 @@ export function speak(text, { speed = 'normal', onEnd }) {
       const later = (ms, fn) => { clearTimeout(timer); timer = setTimeout(fn, ms) }
       utt.onstart = () => {
         lastWord = performance.now()
+        onStart?.()
         // Some browsers never fire onend: move on once the piece must be over.
         later(3000 + (piece.length * 110) / rate, next)
       }
@@ -112,6 +113,94 @@ export function speak(text, { speed = 'normal', onEnd }) {
       const since = now - lastWord
       if (since > 900) return 0.4 + 0.3 * Math.sin(now / 130) * Math.sin(now / 410)
       return 0.25 + 0.55 * Math.exp(-since / 220)
+    },
+  }
+}
+
+// One player for everything: iPhones only let a player start by itself after it was once started by a tap.
+let player = null
+const getPlayer = () => (player ??= new Audio())
+const SILENCE = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA=='
+
+/** Call this in the click that leads to a question. */
+export function unlockVoice() {
+  if (!('Audio' in window)) return
+  getPlayer().src = SILENCE
+  player.play().catch(() => {}) // then the room asks for a click
+}
+
+function play(blob, { speed, onStart, onEnd, onBroken }) {
+  const sound = getPlayer()
+  const url = URL.createObjectURL(blob)
+  let over = false
+  let started = 0
+  const close = () => {
+    over = true
+    sound.onpause = sound.onended = sound.onerror = null
+    sound.pause()
+    sound.removeAttribute('src')
+    URL.revokeObjectURL(url)
+  }
+  const finish = (tell) => { if (!over) { close(); tell() } }
+  sound.src = url
+  sound.playbackRate = sound.defaultPlaybackRate = SOUND_SPEEDS[speed] || 1
+  sound.onended = () => finish(() => onEnd('ended'))
+  sound.onpause = sound.onended // a phone call, or the pause key of a headset
+  sound.onerror = () => finish(onBroken)
+  sound.play().then(() => { if (!over) { started = performance.now(); onStart?.() } }, (e) => {
+    finish(() => (e.name === 'NotAllowedError' ? onEnd('blocked') : onBroken()))
+  })
+  return {
+    stop: () => { if (!over) close() },
+    level: () => {
+      if (!started || over) return 0
+      const now = performance.now() - started
+      return 0.4 + 0.3 * Math.sin(now / 130) * Math.sin(now / 410)
+    },
+  }
+}
+
+const MAX_WAIT = 6000 // for the natural voice, then the browser reads
+
+/** The interviewer's voice in one room. The sound belongs to `owner` and goes away with the room. */
+export function createVoice(owner) {
+  const sounds = new Map() // text -> promise of its sound
+  let offUntil = 0
+
+  const load = (text) => {
+    if (!('Audio' in window) || Date.now() < offUntil) return Promise.reject(new Error('no voice'))
+    if (!sounds.has(text)) {
+      const sound = api.speak(owner, text)
+      sounds.set(text, sound)
+      sound.catch(e => {
+        sounds.delete(text)
+        if ([404, 405, 429, 503].includes(e.status)) offUntil = Date.now() + (e.retryAfter || 3600) * 1000
+      })
+    }
+    return sounds.get(text)
+  }
+
+  return {
+    /** Fetches the sound early, so a later question starts without a wait. */
+    prepare: (text) => { load(text).catch(() => {}) },
+    /**
+     * Speaks text. onStart: the sound begins. onEnd gets 'ended', 'blocked' (the browser
+     * wants a click first) or 'unavailable'. Neither is called after stop().
+     */
+    speak: (text, { speed = 'normal', onStart, onEnd }) => {
+      let over = false
+      let current = null
+      const useBrowser = () => { current = browserSpeak(text, { speed, onStart, onEnd }) }
+      let timer = null
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('too slow')), MAX_WAIT) })
+      Promise.race([load(text), late]).then(
+        (blob) => { if (!over) current = play(blob, { speed, onStart, onEnd, onBroken: useBrowser }) },
+        () => { if (!over) useBrowser() },
+      ).finally(() => clearTimeout(timer))
+      return {
+        stop: () => { over = true; clearTimeout(timer); current?.stop() },
+        level: () => current?.level() || 0,
+      }
     },
   }
 }

@@ -7,7 +7,7 @@ import { MAX_CHARS, countWords, limitNote } from '../lib/limits'
 import { own, owned } from '../lib/owned'
 import { MAX_HINTS, describeUnfinished, getPref, hasProgress, minWords, openFollowUp, openRoom, questionType, setPref } from '../lib/session'
 import { canRecord, micError, openMic, record } from '../lib/recorder'
-import { canSpeak, speak } from '../lib/voice'
+import { canSpeak, createVoice } from '../lib/voice'
 import { LoseDialog } from '../components/LoseDialog'
 import { Logo, Spinner } from '../components/ui'
 import './InterviewRoom.css'
@@ -48,6 +48,7 @@ export default function InterviewRoom({ user }) {
   const launch = owned(user, state)
   const navigate = useNavigate()
   const [room] = useState(() => openRoom(user.id, launch, key))
+  const [voice] = useState(() => createVoice(user.id))
   const { session, active, waiting, offline, needLogin, elsewhere, tabCheck, finish, finishError, refused, redone, interview, offer } = useSyncExternalStore(room.subscribe, room.getState)
   // Arriving without questions means a refresh or the Resume button.
   const [resumedAt] = useState(() => (launch?.questions || !session ? null : turnOf(session)))
@@ -198,6 +199,7 @@ export default function InterviewRoom({ user }) {
             <Stage
               key={`${session.startedAt}-${turn}`}
               room={room}
+              voice={voice}
               session={session}
               main={asking}
               resumed={resumedAt === turn}
@@ -293,7 +295,7 @@ function Hints({ hints, shown, onMore }) {
 /* One question or follow-up, from reading it aloud to handing the answer over.
    ready -> (thinking) -> opening -> recording -> transcribing -> next question
    with review, failed and typing as the ways out when voice does not work. */
-function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicProblem }) {
+function Stage({ room, voice, session, main, resumed, setUnsaved, micProblem, setMicProblem }) {
   const followUp = main?.followUp // `main` is the answer this follow-up is about
   const index = main ? main.index : session.currentQ
   const question = session.questions[index]
@@ -320,6 +322,8 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
   const [checkFirst, setCheckFirst] = useState(() => getPref('checkText', false))
   const [reading, setReading] = useState(() => canSpeak() && !muted && !session.draft)
 
+  const [audible, setAudible] = useState(false) // the reading has begun to sound
+
   const phaseRef = useRef(phase)
   const turnRef = useRef(0) // goes up when an async step must be ignored
   const voiceRef = useRef(null)
@@ -343,8 +347,10 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
 
   const readAloud = (atSpeed = speed) => {
     voiceRef.current?.stop()
-    voiceRef.current = speak(asked, {
+    setAudible(false)
+    voiceRef.current = voice.speak(asked, {
       speed: atSpeed,
+      onStart: () => setAudible(true),
       onEnd: (reason) => {
         setReading(false)
         if (reason === 'blocked') setOpening(n => `${n} Press Replay to hear the question.`.trim())
@@ -369,6 +375,12 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
     window.scrollTo(0, 0)
     return () => release()
   }, [])
+
+  const nextAsked = !session.redo && !muted && session.questions[index + 1]?.question
+  const answering = phase === 'recording' || phase === 'typing'
+  useEffect(() => {
+    if (answering && nextAsked) voice.prepare(nextAsked)
+  }, [answering, nextAsked, voice])
 
   // A step that removes the pressed button must not drop keyboard users at the top of the page.
   useEffect(() => {
@@ -535,11 +547,11 @@ function Stage({ room, session, main, resumed, setUnsaved, micProblem, setMicPro
   const nearLimit = limitNote(text.length)
   const shortText = words > 0 && words < fewest
 
-  const status = reading ? 'Reading the question aloud' : {
+  const status = reading ? (audible ? 'Reading the question aloud' : 'Getting the voice ready') : {
     ready: 'Your turn', thinking: 'Thinking time', opening: 'Waiting for your microphone', recording: 'Listening',
     transcribing: 'Writing down what you said', failed: 'Your recording is kept', review: 'Check your answer', typing: 'Type your answer', sent: 'Saved',
   }[phase]
-  const penMode = reading ? 'reading' : phase === 'recording' ? 'listening' : ['transcribing', 'sent'].includes(phase) ? 'writing' : phase === 'failed' ? 'hold' : 'idle'
+  const penMode = reading && audible ? 'reading' : phase === 'recording' ? 'listening' : ['transcribing', 'sent'].includes(phase) ? 'writing' : phase === 'failed' ? 'hold' : 'idle'
 
   const recordButton = (label, first) => (
     <button className={`btn ${first ? 'rm-primary' : 'rm-secondary'}`} ref={first ? primaryRef : null} onClick={startRecording}><Icon name="mic" />{label}</button>

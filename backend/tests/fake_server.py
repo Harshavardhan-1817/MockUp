@@ -2,13 +2,13 @@
 
     python backend/tests/fake_server.py [--port 8000] [--old [3.0|3.1]]
 
---old 3.1 behaves like backend 3.1: no redo, review or summary of a saved interview (404
+--old 3.1 behaves like backend 3.1: no voice, redo, review or summary of a saved interview (404
 {"detail": "Not Found"}, as for any unknown address), version "3.1".
 --old (or --old 3.0) behaves like backend 3.0: also no /resume/read and no /follow-up (404), questions
 without `source`, resume, company and follow-up fields ignored, version "3.0".
 
-Faked: Supabase (login + `interviews` table, in memory), the Groq chat model and
-Groq Whisper. Everything else (routes, validation, scoring, error mapping) is the
+Faked: Supabase (login + `interviews` table, in memory), the Groq chat model, Groq
+Whisper and the voice. Everything else (routes, validation, scoring, error mapping) is the
 real app. The fakes mimic plausible AI output; they say nothing about real AI quality.
 
 Logging in
@@ -38,7 +38,7 @@ Only /__test__/* is added here; it does not exist in the real app.
     {"updates": false}              the database has no update rule: changes give saved=false
     {"old": "3.1"}                  the same as --old 3.1, while running; true or "3.0" = --old
   Names for delay and fail: generate, transcribe, evaluate, summary, save,
-  history, interview, followup, resume, redo, review, store_summary.
+  history, interview, followup, resume, redo, review, store_summary, speak.
   status can be 503 (default) or 429. Notes:
     - generate with 503 answers 200 with general questions (tailored=false), as in
       the real app; 429 is passed on.
@@ -59,13 +59,16 @@ import argparse
 import asyncio
 import contextvars
 import copy
+import io
 import json
+import math
 import os
 import random
 import re
 import sys
 import threading
 import uuid
+import wave
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -89,6 +92,7 @@ import app.evaluate as evaluate_module  # noqa: E402
 import app.followup as followup_module  # noqa: E402
 import app.questions as questions_module  # noqa: E402
 import app.resume as resume_module  # noqa: E402
+import app.speech as speech_module  # noqa: E402
 import app.transcribe as transcribe_module  # noqa: E402
 import main as main_module  # noqa: E402
 from app.saved import average_score  # noqa: E402
@@ -107,7 +111,7 @@ DEFAULT_TRANSCRIPT = (
 # Switches
 # ---------------------------------------------------------------------------
 NAMES = ("generate", "transcribe", "evaluate", "summary", "save", "history", "interview",
-         "followup", "resume", "redo", "review", "store_summary")
+         "followup", "resume", "redo", "review", "store_summary", "speak")
 CHOICES = {"follow_up": ("never", "auto", "always"), "resume_quotes": ("real", "invented"), "old": (False, True, "3.0", "3.1"),
            "review": ("auto", "raise", "keep"), "updates": (True, False)}
 VERSION = main_module.VERSION
@@ -179,7 +183,7 @@ def mode_from_env() -> dict:
 def endpoint_name(path: str):
     fixed = {"/questions/generate": "generate", "/transcribe": "transcribe", "/evaluate": "evaluate",
              "/evaluate/summary": "summary", "/interview/save": "save", "/follow-up": "followup",
-             "/resume/read": "resume"}
+             "/resume/read": "resume", "/speak": "speak"}
     if path.startswith("/interview/history/"):
         return "history"
     change = re.fullmatch(r"/interview/[^/]+/(redo|review|summary)", path)
@@ -196,7 +200,7 @@ class SwitchMiddleware:
 
     async def __call__(self, scope, receive, send):
         name = endpoint_name(scope["path"]) if scope["type"] == "http" and scope["method"] != "OPTIONS" else None
-        if (name in ("followup", "resume") and is_3_0()) or (name in ("redo", "review", "store_summary") and mode["old"]):
+        if (name in ("followup", "resume") and is_3_0()) or (name in ("redo", "review", "store_summary", "speak") and mode["old"]):
             # An address that does not exist, so the app itself answers 404 with its usual headers.
             return await self.inner({**scope, "path": "/not-in-old", "raw_path": b"/not-in-old"}, receive, send)
         if name:
@@ -581,6 +585,19 @@ def fake_transcription(**_):
     return SimpleNamespace(text=text, duration=round(len(text.split()) / 2.3, 2), segments=segments)
 
 
+def fake_speech(input, **_):
+    """A quiet hum, as long as the words would take."""
+    fail_if_planned()
+    rate, seconds = 8000, max(1, len(input) / 40)
+    out = io.BytesIO()
+    with wave.open(out, "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(rate)
+        f.writeframes(b"".join(int(900 * math.sin(i / 6)).to_bytes(2, "little", signed=True) for i in range(int(rate * seconds))))
+    return SimpleNamespace(read=out.getvalue)
+
+
 # ---------------------------------------------------------------------------
 # Seed data
 # ---------------------------------------------------------------------------
@@ -656,6 +673,7 @@ main_module.generate_interview, main_module.evaluate_answer, main_module.read_re
     generate_or_old, evaluate_or_old, read_or_fail)
 transcribe_module.client = SimpleNamespace(
     audio=SimpleNamespace(transcriptions=SimpleNamespace(create=fake_transcription)))
+speech_module.client = SimpleNamespace(audio=SimpleNamespace(speech=SimpleNamespace(create=fake_speech)))
 app.add_middleware(SwitchMiddleware)
 started_old = {"": False, "0": False, "3.1": "3.1"}.get(os.getenv("FAKE_OLD", ""), True)
 set_mode(mode_from_env())

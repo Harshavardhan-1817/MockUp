@@ -68,6 +68,8 @@ export const api = {
       throw e
     })
   },
+  /** The question as sound. Backends before 3.3 can't (404); voice.js then uses the browser's voice. */
+  speak: (owner, text) => request(owner, { method: 'post', url: '/speak', data: { text }, responseType: 'blob', timeout: 20000 }),
   /** Text of a PDF resume: {text, shortened}. */
   readResume: (owner, file) => {
     const form = new FormData()
