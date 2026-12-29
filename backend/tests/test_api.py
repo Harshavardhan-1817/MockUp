@@ -16,7 +16,7 @@ def post_audio(client, data=b"sound", content_type="audio/webm;codecs=opus", nam
 
 
 def test_root_is_public(anonymous):
-    assert anonymous.get("/").json() == {"status": "MockUp API is live", "version": "3.2"}
+    assert anonymous.get("/").json() == {"status": "MockUp API is live", "version": "3.3"}
 
 
 @pytest.mark.parametrize("method,url,kwargs", [

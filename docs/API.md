@@ -8,7 +8,7 @@ Errors are `{"detail": "<sentence safe to show a student>"}`:
 429 and 503 carry a `Retry-After` header in seconds. Raw exception text is never sent; it is logged.
 
 ## GET /
-`{"status": "MockUp API is live", "version": "3.2"}`
+`{"status": "MockUp API is live", "version": "3.3"}`
 
 ## POST /questions/generate
 In: `job_description, interview_type (technical|behavioral|mixed), difficulty (fresher|mid|senior), count (3-10)`, and optional `resume` (text, at most 20,000 characters), `company_name` (at most 80), `company_about` (text of the company's About page, at most 20,000)
@@ -25,6 +25,10 @@ Multipart: `file` (PDF, at most 5 MB, first 6 pages are read). Out: `{"text": ".
 In: `question, answer, question_type, difficulty, skill, what_to_look_for, ideal_points[]`
 Out: `{"follow_up": null}` or `{"follow_up": {"question": "...", "quote": "<the student's words it builds on>"}}`
 null = the answer was clear enough, blank, a closing answer, or the AI could not help in time. It is an extra, so AI problems are null and never an error. One small-model call, no retry, answered within about 8 seconds.
+
+## POST /speak
+In: `text` (a question, 1 to 1,000 characters). Out: the audio itself (`audio/mpeg` or `audio/wav`), a natural female voice. Nothing is stored.
+Google's voice when the backend has `GOOGLE_TTS_API_KEY`, otherwise Groq's. 429 = the provider's limit or our own daily one (30,000 characters, 8,000 per student), 503 = no voice. One try, no retry. The frontend then reads the question with the browser's voice, so a failure here never stops an interview.
 
 ## POST /transcribe
 Multipart: `audio` (webm, mp4, ogg, wav, m4a or mp3; at most 20 MB), `terms` (optional, comma-separated skill names that may be spoken).
@@ -82,4 +86,4 @@ In: `summary` (as from /evaluate/summary). Out: `{"saved": bool}`. For interview
 - `results[0].session = {client_id, summary, must_have_skills[], support (practice|interview), company_name}` = session-level data, kept here because the table has no column for it. Older rows do not have it.
 
 ## Deploying
-Deploy the frontend first, then the backend. The current frontend works with older backends and says what is missing: with 3.1 redone answers, reviews and late summaries cannot be stored, with 3.0 there are no resume, company or follow-up questions, with 2.0 also no voice. The 3.0 frontend works with the 3.1 backend. The 2.0 frontend does not work with 3.x, because it sends no login. The database rules in `backend/sql/interviews_rls.sql` have steps before and after; see the README.
+Deploy the frontend first, then the backend. The current frontend works with older backends and says what is missing: with 3.2 questions are read by the browser's own voice, with 3.1 redone answers, reviews and late summaries cannot be stored, with 3.0 there are no resume, company or follow-up questions, with 2.0 also no voice. The 3.0 frontend works with the 3.1 backend. The 2.0 frontend does not work with 3.x, because it sends no login. The database rules in `backend/sql/interviews_rls.sql` have steps before and after; see the README.

@@ -1078,6 +1078,46 @@ const journeys = {
       assert.equal(await count(), 1)
     }
   },
+  'the natural voice reads, is fetched once, and the browser takes over when it fails': async (s) => {
+    const { page } = s
+    const asked = []
+    page.on('request', r => { if (r.url().endsWith('/speak') && r.method() === 'POST') asked.push(r.postDataJSON().text) })
+    // Headless Chromium has no voices of its own, so note what it is asked to say.
+    await page.addInitScript(() => {
+      window.said = []
+      window.speechSynthesis.speak = (u) => { window.said.push(u.text); setTimeout(() => { u.onstart?.(); u.onend?.() }, 50) }
+    })
+    const slow = await s.hold('**/speak')
+    await s.setup()
+    await page.getByText('Getting the voice ready').waitFor()
+    await slow.open()
+    await page.getByText('Reading the question aloud').waitFor()
+    await page.getByText('Your turn').waitFor()
+    assert.equal(asked[0], await page.locator('h1').innerText())
+    await s.button('Replay').click()
+    await page.getByText('Reading the question aloud').waitFor()
+    assert.equal(asked.length, 1, 'a replay uses the same sound')
+    await s.button('Stop reading').click()
+    await page.getByText('Your turn').waitFor()
+    await s.button('Type instead').click() // the next question is fetched meanwhile
+    await page.waitForFunction(() => document.querySelector('textarea'))
+    for (let i = 0; i < 50 && asked.length < 2; i++) await page.waitForTimeout(50)
+    assert.equal(asked.length, 2)
+    await page.fill('textarea', ANSWER)
+    await s.mode({ fail: { speak: { times: 9, status: 429, retry_after: 600 } } })
+    await s.button('Submit answer').click()
+    await s.question(2)
+    await page.getByText('Reading the question aloud').waitFor()
+    assert.deepEqual(await page.evaluate(() => window.said), [], 'still the natural voice')
+    await s.type(2)
+    await s.question(3)
+    await page.getByText('Your turn').waitFor()
+    assert.ok((await page.evaluate(() => window.said)).length > 0, 'the browser read question 3')
+    const before = asked.length
+    await s.button('Replay').click()
+    await page.getByText('Your turn').waitFor()
+    assert.equal(asked.length, before, 'the limit is respected')
+  },
   'login expired in the room: signing in again removes the resume, not the answers': async (s) => {
     const { page } = s
     await s.setup()

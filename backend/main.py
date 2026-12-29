@@ -8,7 +8,7 @@ from typing import Annotated, List, Literal, Optional
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from postgrest.exceptions import APIError
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
@@ -21,11 +21,12 @@ from app.questions import generate_interview
 from app.resume import MAX_PDF_BYTES, RESUME_MAX, ReaderBusy, UnreadableResume, read_resume, reading_turn
 from app.review import QUOTE_MAX, REASON_MAX, add_review, earlier_review, review
 from app.saved import MAX_REDOS, NotPossible, Summary, add_redo, clean_redo, set_summary
+from app.speech import speak
 from app.transcribe import MAX_AUDIO_BYTES, UnreadableAudio, audio_extension, transcribe
 
 log = logging.getLogger("mockup.api")
 
-VERSION = "3.2"
+VERSION = "3.3"
 app = FastAPI(title="MockUp API", version=VERSION)
 
 SignedIn = Annotated[User, Depends(current_user)]
@@ -37,6 +38,7 @@ JD_MAX = 20_000
 ANSWER_MAX = 20_000  # about 2 hours of speech
 COMPANY_NAME_MAX = 80
 ABOUT_MAX = 20_000
+SPEAK_MAX = 1000  # a question is far shorter
 MAX_QUESTIONS = 20  # upper limit for lists sent back to us; an interview has at most 10
 
 JobDescription = Annotated[str, StringConstraints(max_length=JD_MAX)]
@@ -64,6 +66,7 @@ FIELD_HELP = {
     "quote": f"Please pick the sentences of your answer that show this, up to {QUOTE_MAX:,} characters.",
     "reason": f"Please keep your reason under {REASON_MAX} characters.",
     "summary": "Something about this summary isn't right, so it can't be stored with your interview.",
+    "text": f"This is too long to read aloud. Please keep it under {SPEAK_MAX:,} characters.",
     "audio": "No recording was received. Please record your answer again.",
 }
 
@@ -98,6 +101,10 @@ class FollowUpRequest(BaseModel):
     skill: str = Field("", max_length=200)
     what_to_look_for: str = Field("", max_length=2000)
     ideal_points: List[str] = Field([], max_length=20)
+
+
+class SpeakRequest(BaseModel):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=SPEAK_MAX)]
 
 
 class EvaluateRequest(BaseModel):
@@ -279,6 +286,12 @@ def resume_text(user: SignedIn, file: UploadFile = File(...)):
 @app.post("/follow-up")
 def ask_follow_up(req: FollowUpRequest, user: SignedIn):
     return {"follow_up": follow_up(**req.model_dump())}
+
+
+@app.post("/speak")
+def speak_question(req: SpeakRequest, user: SignedIn):
+    audio, kind = speak(req.text, user.id)
+    return Response(audio, media_type=kind, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/transcribe")
