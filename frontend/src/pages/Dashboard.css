@@ -11,6 +11,9 @@
 .db-resume h2 { font-size: 1.2rem; margin-bottom: 4px; }
 .db-resume p { color: var(--ink-2); }
 .db-actions { display: flex; gap: 8px; }
+.db-videos { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px 24px; padding-top: 24px; border-top: 1px solid var(--rule); }
+.db-videos h2 { font-size: 1.2rem; margin-bottom: 4px; }
+.db-videos p { max-width: 62ch; color: var(--ink-2); }
 
 .db-empty { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 340px); align-items: center; gap: 24px 48px; padding: clamp(24px, 4vw, 56px); border-radius: var(--r-lg); background: var(--sky); }
 .db-empty h2 { font-size: clamp(1.9rem, 4vw, 2.9rem); }

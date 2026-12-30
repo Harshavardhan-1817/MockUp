@@ -15,6 +15,7 @@ The demo runs on a free server that sleeps when nobody is using it. The first re
 - Reads the questions aloud in a natural female voice. You can choose between a few in the interview room. If that voice isn't available, your browser's own voice reads them instead.
 - Offers two modes. Practice has up to 3 hints per question, which never change the score. Interview has no hints.
 - Lets you answer out loud in any modern browser, or by typing. Spoken answers have a time limit, typed ones don't. Recordings are turned into text on the server with Whisper.
+- Records your camera and microphone while you answer aloud, so you can watch the interview back on its scorecard. See [Your videos](#your-videos).
 - Marks every answer against a fixed checklist and quotes your own words as evidence.
 - Shows your marked answer, what to fix first, a next step, and your answer rewritten. The AI is told to leave facts you didn't mention as [brackets], and the code replaces new numbers and many new names. Check the rewrite before you use it.
 - Lets you redo one answer from a saved scorecard, up to 3 times per question. You see your first and newest score together, what is newly covered and what slipped, and which question to redo next.
@@ -55,6 +56,15 @@ Both work on saved interviews. If the database doesn't allow changes yet (see [D
 - A PDF (up to 5 MB, first 6 pages) is read on the server without AI and is not kept. Scans can't be read, so paste the text instead.
 - To write questions, the text is sent to the server and from there to Groq. Email addresses, phone numbers and links are taken out first where the code recognises them. It can miss unusual ones, and your name is not removed.
 - The resume itself is not saved in your account. The questions are, together with the resume lines they are based on.
+
+## Your videos
+
+- One video for each spoken answer, made while you speak and your camera is on. Typed answers have none, and the interviewer's voice is not part of it. A red "REC" mark shows when it is recording. A checkbox in the interview room switches it off.
+- The videos are stored in your browser (IndexedDB) and are never uploaded. The sound of a spoken answer is still sent to the server to be turned into text, as before.
+- They can't be seen on another device or browser. A browser can clear them, for example when space runs out or, in Safari, after a week without a visit, so download the ones you want to keep.
+- They take about 5 MB a minute. Delete those of one interview on its scorecard, or all of them on the dashboard. Discarding an unfinished interview deletes its videos too.
+- They stay after you sign out. Another MockUp account in the same browser isn't shown them, but they are not encrypted, so delete them on a shared computer.
+- They are never scored.
 
 ## Built with
 

@@ -7,9 +7,11 @@ import { signOut } from '../lib/authErrors'
 import { own } from '../lib/owned'
 import { clearSession, loadSession } from '../lib/session'
 import { useRedo } from '../lib/useRedo'
+import { deleteClips, deleteInterviewClips, sizeText, useClips } from '../lib/clips'
 import { LevelChip, Spinner, TopBar } from '../components/ui'
 import { Orb } from '../components/Orb'
 import { LoadError } from '../components/LoadError'
+import { LoseDialog } from '../components/LoseDialog'
 import { ScoreChart } from '../components/ScoreChart'
 import './Dashboard.css'
 
@@ -115,6 +117,7 @@ export default function Dashboard({ user }) {
             </section>
           </>
         )}
+        <Videos userId={user.id} />
       </main>
     </div>
   )
@@ -147,7 +150,11 @@ function Row({ row: { id, interview, score, title, date }, user }) {
 function Unfinished({ userId }) {
   const redo = useRedo(userId)
   const [session, setSession] = useState(() => loadSession(userId))
-  const discard = () => { clearSession(userId); setSession(null) }
+  const discard = () => {
+    deleteInterviewClips(userId, loadSession(userId)?.client_id)
+    clearSession(userId)
+    setSession(null)
+  }
   if (redo) return <UnfinishedRedo redo={redo} onDiscard={discard} />
   if (!session?.questions?.length || session.redo) return null // a redo that was only opened is nothing to finish
 
@@ -203,6 +210,33 @@ function ResumeBox({ title, text, ask, warning, onDiscard, children }) {
               {children}
             </>}
       </div>
+    </section>
+  )
+}
+
+/** How much room the interview videos take in this browser, and the way to delete them all. */
+function Videos({ userId }) {
+  const { clips } = useClips(userId)
+  const [asking, setAsking] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const kept = clips?.filter(c => c.blob) || []
+  if (!kept.length) return null
+  const remove = async () => {
+    setAsking(false)
+    setFailed(!await deleteClips(userId))
+  }
+  return (
+    <section className="db-videos" aria-labelledby="db-videos">
+      <div>
+        <h2 id="db-videos">Your interview videos</h2>
+        <p>{kept.length} {kept.length === 1 ? 'video takes' : 'videos take'} up {sizeText(kept)} in this browser. Watch them on the scorecards. They stay here when you sign out, so delete them if you share this device.</p>
+        <div role="alert">{failed && <p className="notice notice-bad">We couldn’t delete them. Please try again.</p>}</div>
+      </div>
+      <button className="btn btn-outline" onClick={() => setAsking(true)}>Delete all videos</button>
+      {asking && (
+        <LoseDialog title="Delete all your interview videos?" detail="They are only in this browser, so they can’t be brought back. Your answers and scores stay."
+          stay="Keep them" leave="Delete all" onStay={() => setAsking(false)} onLeave={remove} />
+      )}
     </section>
   )
 }

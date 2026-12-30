@@ -14,6 +14,9 @@ import { LoadError } from '../components/LoadError'
 import { LoseDialog } from '../components/LoseDialog'
 import { Attempt, MarkedQuestion } from '../components/MarkedQuestion'
 import { RedoNote } from '../components/RedoNote'
+import { Replay } from '../components/Replay'
+import { useClips } from '../lib/clips'
+import { videosOf } from '../lib/videos'
 import { unlockVoice } from '../lib/voice'
 import { ScoreMark } from '../components/ScoreMark'
 import './Scorecard.css'
@@ -221,6 +224,16 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
     else window.scrollTo(0, 0) // the page before it may have been scrolled down
   }, [arriveAt])
 
+  const { clips, failed: noVideos } = useClips(user.id)
+  const videos = videosOf(session.client_id, results, clips || [])
+  const [watching, setWatching] = useState(null) // {id, at}: the video that was picked, and when
+  const watch = (id) => {
+    flushSync(() => setWatching({ id, at: Date.now() }))
+    const el = document.getElementById('sc-video')
+    el?.focus({ preventScroll: true })
+    el?.scrollIntoView({ block: 'nearest', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  }
+
   const nextAt = nextToRedo(results)
   const next = nextAt < 0 ? null : { n: nextAt + 1, score: results[nextAt].final_score }
   const anyRedo = results.some(r => r.redos.length)
@@ -267,6 +280,8 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
         )}
       </div>
 
+      <Replay user={user} title={interviewTitle(interview)} videos={videos} failed={noVideos} watching={watching} onWatch={setWatching} />
+
       <Coaching user={user} interview={interview} results={results} summary={session.summary} onSummary={summary => onChange(now => withSummary(now, summary))} />
 
       <section className="sc-questions" aria-labelledby="sc-questions">
@@ -275,6 +290,7 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
           <MarkedQuestion key={i} user={user} interviewId={interview.id} r={r} n={i + 1} company={session.company_name}
             open={open.includes(i)} onToggle={() => setOpen(now => (now.includes(i) ? now.filter(x => x !== i) : [...now, i]))}
             fresh={i === redoneAt} next={next} alone={results.length === 1} onNext={() => goTo(nextAt)}
+            onWatch={videos.some(v => v.index === r.index && v.clip.blob) ? () => watch(videos.findLast(v => v.index === r.index && v.clip.blob && v.part === 'main')?.id ?? videos.find(v => v.index === r.index && v.clip.blob).id) : null}
             onRedo={interview.id && r.question ? () => redo(r) : null}
             onReview={onReview} pending={pending?.index === r.index ? pending : null} />
         ))}
