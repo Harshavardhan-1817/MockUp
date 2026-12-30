@@ -72,7 +72,7 @@ export default function InterviewRoom({ user }) {
   const levelRef = useRef(null) // how loud the voice is that sounds now
   const [camera, setCamera] = useState(null) // its stream while it is on
   const [keepVideo, setKeepVideo] = useState(() => getPref('keepVideo', true))
-  const [filming, setFilming] = useState('') // 'on', or 'next' = switched off during this answer, so from the next one on
+  const [filming, setFilming] = useState(false)
   const [videoLost, setVideoLost] = useState(false) // the last video could not be kept
 
   useEffect(() => {
@@ -403,7 +403,7 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
     takeRef.current?.film?.stop()
     takeRef.current?.mic.close()
     takeRef.current = null
-    setFilming('')
+    setFilming(false)
     if (['transcribing', 'failed'].includes(phaseRef.current)) deleteClip(video) // the student left without this answer
     setUnsaved(false)
   })
@@ -456,10 +456,10 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
     if (!take) return
     if (camera && keepVideo && canFilm() && !take.film) {
       try { take.film = film(camera, take.mic.stream) } catch { take.film = { stop: async () => null } } // the answer itself goes on
-      setFilming('on')
+      setFilming(true)
     } else if (!camera && take.film) {
       take.film.stop()
-      setFilming('next')
+      setFilming(false)
     }
   })
   useEffect(() => { if (phase === 'recording') followCamera() }, [phase, camera])
@@ -503,7 +503,7 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
     if (!move('transcribing', ['recording'])) return
     const turn = turnRef.current
     const { mic, recorder, film: filmed } = takeRef.current
-    setFilming('')
+    setFilming(false)
     if (filmed) saveClip(video, filmed.stop()).then(kept => setVideoLost(!kept))
     else deleteClip(video) // one of an earlier try would not match the new words
     const audio = await recorder.stop()
@@ -740,6 +740,7 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
                   : phase === 'typing' && '. No time limit when you type.'}
             </p>
           )}
+          {phase === 'ready' && camera && !canFilm() && <p className="rm-small">This browser can&apos;t record video, so you can&apos;t watch this interview later.</p>}
           {phase === 'ready' && (
             <div className="rm-checks">
               {mayFilm && (
@@ -912,7 +913,7 @@ function Camera({ onStream, keepVideo, filming }) {
     </aside>
   )
   return (
-    <aside className={`rm-cam ${error ? 'is-error' : ''}${filming === 'on' ? ' is-filming' : ''}`} aria-label="Camera">
+    <aside className={`rm-cam ${error ? 'is-error' : ''}${filming ? ' is-filming' : ''}`} aria-label="Camera">
       {error ? (
         <>
           <p>{error} You don&apos;t need it to be scored.</p>
@@ -925,14 +926,8 @@ function Camera({ onStream, keepVideo, filming }) {
         <>
           <video ref={videoRef} autoPlay muted playsInline aria-label="Your camera" />
           <button className="btn rm-tool" onClick={() => choose(false)} aria-label="Turn off camera" title="Turn off camera"><Icon name="cameraOff" /></button>
-          <p><span className="rm-tag" aria-hidden="true">You</span> {
-            !canFilm() ? "Only you see this. This browser can't record it."
-              : !keepVideo ? "Only you see this. It isn't recorded or scored."
-                : filming === 'on' ? 'Recording. Saved in this browser only, never scored.'
-                  : filming === 'next' ? "This answer's video has stopped. Your next one will be recorded."
-                    : 'Recorded while you speak your answer. Saved in this browser only, never scored.'
-          }</p>
-          {filming === 'on' && <span className="rm-rec"><i className="rm-dot" /><span>REC</span></span>}
+          <p aria-hidden="true"><span className="rm-tag">You</span></p>
+          {filming && <span className="rm-rec"><i className="rm-dot" /><span>REC</span></span>}
         </>
       )}
     </aside>

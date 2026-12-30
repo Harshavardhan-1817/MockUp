@@ -195,10 +195,9 @@ const journeys = {
     const requests = []
     page.on('request', r => { if (r.method() === 'POST') requests.push(r.headers()['content-type'] + (r.postDataBuffer()?.includes('video/') ? ' video' : '')) })
     await s.setup({ count: 4 })
-    await page.getByText('Recorded while you speak your answer.').waitFor()
+    await page.getByLabel('Record my video when I speak').waitFor()
     assert.equal(await page.locator('.rm-rec').count(), 0)
     await s.button('Start answering').click()
-    await page.getByText('Recording. Saved in this browser only').waitFor()
     await page.locator('.rm-rec').waitFor()
     await page.waitForTimeout(2500)
     await s.button('Done answering').click()
@@ -207,7 +206,6 @@ const journeys = {
     await s.type(2)
     await s.question(3)
     await page.getByLabel('Record my video when I speak').uncheck()
-    await page.getByText("It isn't recorded or scored.").waitFor()
     await s.speak(3)
     await s.question(4)
     await page.getByLabel('Record my video when I speak').check()
@@ -234,6 +232,12 @@ const journeys = {
     assert.match(file.suggestedFilename(), /Question-4\.(webm|mp4)$/)
 
     // Nobody else is shown them, and the student still has them after signing in again.
+    await page.getByRole('link', { name: 'Dashboard' }).click()
+    await page.getByText('2 videos take up').waitFor()
+    assert.equal(await page.getByRole('link', { name: 'Watch video' }).count(), 1, 'only the interview that has videos')
+    await page.getByRole('link', { name: 'Watch video' }).click()
+    await s.scorecard()
+    await player.waitFor()
     const card = page.url()
     await page.getByRole('link', { name: 'Dashboard' }).click()
     await page.getByText('2 videos take up').waitFor()
@@ -247,6 +251,7 @@ const journeys = {
     await s.button('Delete these videos').click()
     await s.button('Delete videos').click()
     await player.waitFor({ state: 'detached' })
+    await page.getByText('There is no video of this interview in this browser.').waitFor()
     assert.deepEqual(await videos(), [])
   },
   'video: goes with its answer, and a failed one is reported': async (s) => {

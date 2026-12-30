@@ -234,6 +234,10 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
     el?.scrollIntoView({ block: 'nearest', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
   }
 
+  // The dashboard links straight to the videos, which are read a moment after the page opens.
+  const read = !!clips
+  useEffect(() => { if (read && window.location.hash === '#sc-video') document.getElementById('sc-video')?.scrollIntoView() }, [read])
+
   const nextAt = nextToRedo(results)
   const next = nextAt < 0 ? null : { n: nextAt + 1, score: results[nextAt].final_score }
   const anyRedo = results.some(r => r.redos.length)
@@ -261,6 +265,8 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
         {results.length > 0 && <ScoreBars results={results} onPick={goTo} />}
       </header>
 
+      <Replay user={user} title={interviewTitle(interview)} videos={clips && videos} failed={noVideos} watching={watching} onWatch={setWatching} />
+
       <section className="sc-next" aria-label="Your result">
         {score === null && results.length > 0 && <p>We couldn’t score this interview. Your answers are below, and it doesn’t count towards your average.</p>}
         {score !== null && <p className="sc-up"><b>{score >= 7 ? 'How to go higher.' : 'How to move up.'}</b> {howToMoveUp(results, score)}</p>}
@@ -279,8 +285,6 @@ function Card({ interview, onChange, onReview, unsaved, user, redone, pending })
           <p className="hint">A retry can’t check your facts about the company, because we don’t keep the whole About page text.</p>
         )}
       </div>
-
-      <Replay user={user} title={interviewTitle(interview)} videos={videos} failed={noVideos} watching={watching} onWatch={setWatching} />
 
       <Coaching user={user} interview={interview} results={results} summary={session.summary} onSummary={summary => onChange(now => withSummary(now, summary))} />
 
