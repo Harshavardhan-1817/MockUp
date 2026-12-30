@@ -43,6 +43,7 @@
 .db-role a { font-weight: 650; font-size: 1.06rem; color: var(--ink); text-decoration-color: var(--rule-strong); text-underline-offset: 4px; overflow-wrap: anywhere; }
 .db-role a:hover { color: var(--blue); }
 .db-role p { overflow-wrap: anywhere; color: var(--ink-2); font-size: .94rem; margin-top: 2px; }
+.db-role .db-watch { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; margin-bottom: -10px; color: var(--blue); font-size: .95rem; }
 .db-score { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
 .db-score .chip { white-space: nowrap; }
 .db-score b { font-family: var(--display); font-size: 1.7rem; font-weight: 550; letter-spacing: -0.045em; }

@@ -28,6 +28,9 @@ export default function Dashboard({ user }) {
   const [state, setState] = useState({ status: 'loading' })
   const [problem, setProblem] = useState('')
   const [filter, setFilter] = useState('all')
+  const { clips } = useClips(user.id)
+  const kept = clips?.filter(c => c.blob) || []
+  const filmed = new Set(kept.map(c => c.interview))
 
   const load = useCallback(() => (
     api.history(user.id)
@@ -112,18 +115,18 @@ export default function Dashboard({ user }) {
                 </div>
               </div>
               {list.length
-                ? <ul className="db-list">{list.map(row => <Row key={row.id} row={row} user={user} />)}</ul>
+                ? <ul className="db-list">{list.map(row => <Row key={row.id} row={row} user={user} filmed={filmed.has(readSession(row.interview).client_id)} />)}</ul>
                 : <p className="db-none">You haven’t done a {filter} interview yet.</p>}
             </section>
           </>
         )}
-        <Videos userId={user.id} />
+        <Videos userId={user.id} kept={kept} />
       </main>
     </div>
   )
 }
 
-function Row({ row: { id, interview, score, title, date }, user }) {
+function Row({ row: { id, interview, score, title, date }, user, filmed }) {
   const count = interview.questions?.length || interview.results?.length || 0
   const facts = [
     readSession(interview).company_name,
@@ -137,6 +140,7 @@ function Row({ row: { id, interview, score, title, date }, user }) {
       <div className="db-role">
         <Link to={`/scorecard/${id}`} state={own(user, { interview })}>{title}</Link>
         <p>{facts.join(' · ')}</p>
+        {filmed && <Link className="db-watch" to={`/scorecard/${id}#sc-video`} state={own(user, { interview })}><span aria-hidden="true">▶</span> Watch video<span className="sr-only"> of {title}</span></Link>}
       </div>
       <div className="db-score">
         {score !== null && <b>{score.toFixed(1)}<span className="sr-only"> out of 10</span></b>}
@@ -215,11 +219,9 @@ function ResumeBox({ title, text, ask, warning, onDiscard, children }) {
 }
 
 /** How much room the interview videos take in this browser, and the way to delete them all. */
-function Videos({ userId }) {
-  const { clips } = useClips(userId)
+function Videos({ userId, kept }) {
   const [asking, setAsking] = useState(false)
   const [failed, setFailed] = useState(false)
-  const kept = clips?.filter(c => c.blob) || []
   if (!kept.length) return null
   const remove = async () => {
     setAsking(false)
@@ -229,7 +231,7 @@ function Videos({ userId }) {
     <section className="db-videos" aria-labelledby="db-videos">
       <div>
         <h2 id="db-videos">Your interview videos</h2>
-        <p>{kept.length} {kept.length === 1 ? 'video takes' : 'videos take'} up {sizeText(kept)} in this browser. Watch them on the scorecards. They stay here when you sign out, so delete them if you share this device.</p>
+        <p>{kept.length} {kept.length === 1 ? 'video takes' : 'videos take'} up {sizeText(kept)} in this browser. Press “Watch video” on an interview above to play them. They stay here when you sign out, so delete them if you share this device.</p>
         <div role="alert">{failed && <p className="notice notice-bad">We couldn’t delete them. Please try again.</p>}</div>
       </div>
       <button className="btn btn-outline" onClick={() => setAsking(true)}>Delete all videos</button>

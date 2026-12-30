@@ -11,6 +11,7 @@
 .rp-list button span { font-weight: 450; font-variant-numeric: tabular-nums; }
 .rp-list p { padding: 10px 14px; color: var(--ink-2); font-size: .92rem; }
 .rp-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.rp-why { display: grid; gap: 4px; padding-left: 1.3em; color: var(--ink-2); }
 .rp .hint { max-width: 70ch; }
 @media (max-width: 760px) {
   .rp-in { grid-template-columns: minmax(0, 1fr); }

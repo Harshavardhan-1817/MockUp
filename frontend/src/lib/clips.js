@@ -119,7 +119,7 @@ export const deleteInterviewClips = (user, interview) => (interview ? deleteClip
 
 /** All videos this student has in this browser: null while loading. `failed` = they could not be read. */
 export function useClips(user) {
-  const [state, setState] = useState({ clips: null, failed: false })
+  const [state, setState] = useState(() => ({ clips: typeof indexedDB === 'undefined' ? [] : null, failed: false }))
   useEffect(() => {
     if (typeof indexedDB === 'undefined') return
     let over = false

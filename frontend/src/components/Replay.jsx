@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { deleteClips } from '../lib/clips'
+import { canFilm, deleteClips } from '../lib/clips'
 import { LoseDialog } from './LoseDialog'
 import './Replay.css'
 
@@ -14,13 +14,28 @@ function download(video, title) {
   setTimeout(() => URL.revokeObjectURL(url), 60000)
 }
 
-/** The interview played back, one answer after the other. `watching` = {id, at} once the student picked a video. */
+/** The interview played back, one answer after the other. `videos` is null while they are read. `watching` = {id, at} once the student picked a video. */
 export function Replay({ user, title, videos, failed, watching, onWatch }) {
   const [asking, setAsking] = useState(false)
   const [notDeleted, setNotDeleted] = useState(false)
-  const kept = videos.filter(v => v.clip.blob)
+  const kept = (videos || []).filter(v => v.clip.blob)
   if (failed) return <p className="notice notice-bad no-print" role="status">We couldn’t open the videos saved in this browser. Refresh the page to try again.</p>
-  if (!videos.length) return null
+  if (!videos) return null
+  if (!videos.length) return (
+    <section className="rp no-print" id="sc-video" tabIndex={-1} aria-labelledby="rp-title">
+      <h2 id="rp-title">Watch your interview</h2>
+      <p><b>{canFilm() ? 'There is no video of this interview in this browser.' : 'This browser can’t record video.'}</b> {canFilm() && 'That happens when:'}</p>
+      {canFilm() && (
+        <ul className="rp-why">
+          <li>you typed your answers, or the camera or video recording was off</li>
+          <li>you did the interview in another browser or on another device</li>
+          <li>you did it before MockUp could record video, on 30 December 2026</li>
+          <li>the videos were deleted, or cleared by the browser</li>
+        </ul>
+      )}
+      {canFilm() && <p>To get a video, keep your camera on and answer aloud. A red REC mark shows while it records.</p>}
+    </section>
+  )
   const now = kept.find(v => v.id === watching?.id) || kept[0]
   const next = kept[kept.indexOf(now) + 1]
 
