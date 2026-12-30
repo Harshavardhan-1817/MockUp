@@ -37,6 +37,7 @@ function readSummary(s) {
 export function readSession(interview) {
   const s = list(interview?.results)[0]?.session
   return {
+    client_id: text(s?.client_id),
     summary: readSummary(s?.summary),
     must_have_skills: list(s?.must_have_skills).map(text).filter(Boolean),
     support: Object.hasOwn(SUPPORT_NAMES, s?.support) ? s.support : '',

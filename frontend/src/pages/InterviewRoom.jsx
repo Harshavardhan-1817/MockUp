@@ -8,6 +8,7 @@ import { own, owned } from '../lib/owned'
 import { MAX_HINTS, describeUnfinished, getPref, hasProgress, minWords, openFollowUp, openRoom, questionType, setPref } from '../lib/session'
 import { canRecord, micError, openMic, record } from '../lib/recorder'
 import { canSpeak, createVoice } from '../lib/voice'
+import { canFilm, deleteClip, film, partOf, saveClip } from '../lib/clips'
 import { LoseDialog } from '../components/LoseDialog'
 import { Orb } from '../components/Orb'
 import { Logo, Spinner } from '../components/ui'
@@ -69,6 +70,10 @@ export default function InterviewRoom({ user }) {
   // What the interviewer is doing. It stays on screen between questions, so the question on screen tells it.
   const [presence, setPresence] = useState('idle')
   const levelRef = useRef(null) // how loud the voice is that sounds now
+  const [camera, setCamera] = useState(null) // its stream while it is on
+  const [keepVideo, setKeepVideo] = useState(() => getPref('keepVideo', true))
+  const [filming, setFilming] = useState('') // 'on', or 'next' = switched off during this answer, so from the next one on
+  const [videoLost, setVideoLost] = useState(false) // the last video could not be kept
 
   useEffect(() => {
     // Drop the questions from the browser history, so a refresh resumes instead of starting over.
@@ -201,12 +206,12 @@ export default function InterviewRoom({ user }) {
       )}
 
       {done ? (
-        <Finish user={user} room={room} session={session} active={active} waiting={waiting} offline={offline} needLogin={needLogin} finish={finish} finishError={finishError} refused={refused} redone={redone} interview={interview} />
+        <Finish user={user} room={room} session={session} active={active} waiting={waiting} offline={offline} needLogin={needLogin} finish={finish} finishError={finishError} refused={refused} redone={redone} interview={interview} videoLost={videoLost} />
       ) : (
         <main className="rm-main">
           <div className="rm-call">
             <div className="rm-tile" aria-hidden="true"><Orb mode={presence} levelRef={levelRef} /><span className="rm-tag">Interviewer</span></div>
-            <Camera />
+            <Camera onStream={setCamera} keepVideo={keepVideo} filming={filming} />
           </div>
           {asking?.followUp.state === 'checking' ? (
             <Checking key={`${session.startedAt}-${turn}-checking`} room={room} session={session} answer={asking} setPresence={setPresence} />
@@ -226,6 +231,12 @@ export default function InterviewRoom({ user }) {
               setMicProblem={setMicProblem}
               setPresence={setPresence}
               levelRef={levelRef}
+              camera={camera}
+              keepVideo={keepVideo}
+              setKeepVideo={(on) => { setKeepVideo(on); setPref('keepVideo', on) }}
+              setFilming={setFilming}
+              videoLost={videoLost}
+              setVideoLost={setVideoLost}
             />
           )}
         </main>
@@ -315,7 +326,7 @@ function Hints({ hints, shown, onMore }) {
 /* One question or follow-up, from reading it aloud to handing the answer over.
    ready -> (thinking) -> opening -> recording -> transcribing -> next question
    with review, failed and typing as the ways out when voice does not work. */
-function Stage({ room, voice, voices, browserReads, setBrowserReads, session, main, resumed, setUnsaved, micProblem, setMicProblem, setPresence, levelRef }) {
+function Stage({ room, voice, voices, browserReads, setBrowserReads, session, main, resumed, setUnsaved, micProblem, setMicProblem, setPresence, levelRef, camera, keepVideo, setKeepVideo, setFilming, videoLost, setVideoLost }) {
   const followUp = main?.followUp // `main` is the answer this follow-up is about
   const index = main ? main.index : session.currentQ
   const question = session.questions[index]
@@ -348,12 +359,14 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
   const phaseRef = useRef(phase)
   const turnRef = useRef(0) // goes up when an async step must be ignored
   const voiceRef = useRef(null)
-  const takeRef = useRef(null) // {mic, recorder} while recording
+  const takeRef = useRef(null) // {mic, recorder, film} while recording. `film` = its video, if there is one
   const audioRef = useRef(null) // last recording, kept until its text is safe
   const headingRef = useRef(null)
   const boxRef = useRef(null)
   const dockRef = useRef(null)
   const primaryRef = useRef(null)
+
+  const video = { user: room.userId, interview: session.client_id, index, part: partOf(followUp) }
 
   const move = (to, from) => {
     if (from && !from.includes(phaseRef.current)) return false
@@ -387,8 +400,11 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
   const release = useEffectEvent(() => {
     turnRef.current++
     voiceRef.current?.stop()
+    takeRef.current?.film?.stop()
     takeRef.current?.mic.close()
     takeRef.current = null
+    setFilming('')
+    if (['transcribing', 'failed'].includes(phaseRef.current)) deleteClip(video) // the student left without this answer
     setUnsaved(false)
   })
   useEffect(() => {
@@ -434,6 +450,20 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
     return () => { over = true; lock?.release().catch(() => {}) }
   }, [phase])
 
+  // The camera can come late, when the student is still asked for it, and can be switched off during the answer.
+  const followCamera = useEffectEvent(() => {
+    const take = takeRef.current
+    if (!take) return
+    if (camera && keepVideo && canFilm() && !take.film) {
+      try { take.film = film(camera, take.mic.stream) } catch { take.film = { stop: async () => null } } // the answer itself goes on
+      setFilming('on')
+    } else if (!camera && take.film) {
+      take.film.stop()
+      setFilming('next')
+    }
+  })
+  useEffect(() => { if (phase === 'recording') followCamera() }, [phase, camera])
+
   const readLevel = useCallback(() => {
     if (takeRef.current) return takeRef.current.mic.level()
     return voiceRef.current?.level() || 0
@@ -472,7 +502,10 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
   async function finishRecording() {
     if (!move('transcribing', ['recording'])) return
     const turn = turnRef.current
-    const { mic, recorder } = takeRef.current
+    const { mic, recorder, film: filmed } = takeRef.current
+    setFilming('')
+    if (filmed) saveClip(video, filmed.stop()).then(kept => setVideoLost(!kept))
+    else deleteClip(video) // one of an earlier try would not match the new words
     const audio = await recorder.stop()
     mic.close()
     takeRef.current = null
@@ -520,8 +553,10 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
 
   function startTyping() {
     setLosing('')
+    const keepsWords = phaseRef.current === 'opening' && text.trim() // of the last recording
     if (!move('typing', ['ready', 'thinking', 'opening', 'failed'])) return
     turnRef.current++
+    if (!keepsWords) deleteClip(video)
     stopReading()
     setNote('')
     setSpokenFor(null)
@@ -540,7 +575,11 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
   }
   const hasAnswer = phase === 'failed' || (['typing', 'review'].includes(phase) && !!text.trim())
   const { redo } = session
-  const skipNow = () => (redo ? room.cancelRedo() : send('', null)) // a skipped redo is not an answer of 0
+  const skipNow = () => {
+    deleteClip(video)
+    if (redo) room.cancelRedo() // a skipped redo is not an answer of 0
+    else send('', null)
+  }
   const skip = () => (hasAnswer ? setLosing('skip') : skipNow())
 
   // One clock for thinking and speaking. Typing is never cut off.
@@ -571,6 +610,7 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
   const canReplay = ['ready', 'typing', 'review'].includes(phase)
   const voiceWorks = canRecord()
   const micFirst = voiceWorks && !micProblem
+  const mayFilm = micFirst && !!camera && canFilm()
   const waitingToAnswer = phase === 'ready' || phase === 'thinking'
   const words = countWords(text)
   const nearLimit = limitNote(text.length)
@@ -691,6 +731,7 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
           {micProblem && ['ready', 'typing', 'review', 'failed'].includes(phase) && <Note bad>{micProblem}</Note>}
           {phase === 'recording' && silent && <Note bad>We can&apos;t hear you. Check your microphone.</Note>}
           {!voiceWorks && phase === 'ready' && <p className="rm-note">This browser can&apos;t record sound, so type your answers.</p>}
+          {videoLost && phase !== 'recording' && <Note bad>{VIDEO_LOST}</Note>}
           {writing && (
             <p className="rm-small">
               {words} {words === 1 ? 'word' : 'words'}
@@ -699,11 +740,21 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
                   : phase === 'typing' && '. No time limit when you type.'}
             </p>
           )}
-          {voiceWorks && phase === 'ready' && (
-            <label className="rm-check">
-              <input type="checkbox" checked={checkFirst} onChange={(e) => { setCheckFirst(e.target.checked); setPref('checkText', e.target.checked) }} />
-              Let me check the text before it&apos;s submitted
-            </label>
+          {phase === 'ready' && (
+            <div className="rm-checks">
+              {mayFilm && (
+                <label className="rm-check">
+                  <input type="checkbox" checked={keepVideo} onChange={(e) => setKeepVideo(e.target.checked)} />
+                  Record my video when I speak, to watch it later
+                </label>
+              )}
+              {voiceWorks && (
+                <label className="rm-check">
+                  <input type="checkbox" checked={checkFirst} onChange={(e) => { setCheckFirst(e.target.checked); setPref('checkText', e.target.checked) }} />
+                  Let me check the text before it&apos;s submitted
+                </label>
+              )}
+            </div>
           )}
         </div>
       </section>
@@ -711,6 +762,7 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
       <div className={`rm-dock${compact}`} ref={dockRef} onKeyDown={(e) => { if (e.repeat && e.key === 'Enter') e.preventDefault() }} onClickCapture={ignoreDoubleClick}>
         {phase === 'ready' && (
           <>
+            {mayFilm && keepVideo && <p className="rm-small rm-free rm-phone">Your video is recorded while you speak.</p>}
             {followUp && <p className="rm-small rm-free">Skipping this follow-up costs nothing.</p>}
             {micFirst ? recordButton('Start answering', true) : typeButton('Type my answer', true)}
             {micFirst && !followUp && <button className="btn btn-outline" onClick={() => { stopReading(); move('thinking', ['ready']) }}>Think for {THINK_SECONDS} s</button>}
@@ -754,7 +806,7 @@ function Stage({ room, voice, voices, browserReads, setBrowserReads, session, ma
       {losing && (
         <LoseDialog
           title={losing === 'type' ? 'Type instead of using your recording?' : redo ? 'Cancel this redo?' : followUp ? 'Skip this follow-up?' : 'Skip this question?'}
-          detail={phase === 'failed' ? 'Your recording will be deleted. You can also try again to turn it into text.' : `What you wrote for it will be deleted.${redo ? ' Your saved answer and its score stay.' : ''}`}
+          detail={phase === 'failed' ? 'Your recording will be deleted, with its video if there is one. You can also try again to turn it into text.' : `What you wrote for it will be deleted.${redo ? ' Your saved answer and its score stay.' : ''}`}
           stay="Keep my answer" leave={losing === 'type' ? 'Delete and type' : redo ? 'Delete and go back' : 'Skip and delete'} onStay={() => setLosing('')} onLeave={() => (losing === 'type' ? startTyping() : skipNow())}
         />
       )}
@@ -806,6 +858,8 @@ function Wave({ readLevel }) {
   return <canvas className="rm-wave" ref={canvasRef} aria-hidden="true" />
 }
 
+const VIDEO_LOST = "We couldn't keep the video of your last answer. This browser may be out of space. Your answer itself isn't affected."
+
 const CAMERA_ERRORS = {
   NotAllowedError: 'Camera access is blocked. Allow it from the icon in the address bar, then try again.',
   NotReadableError: 'Another app or tab is using your camera. Close it, then try again.',
@@ -814,7 +868,8 @@ const CAMERA_ERRORS = {
   OverconstrainedError: 'No camera was found on this device.',
 }
 
-function Camera() {
+/** `onStream` gets the camera's stream while it is on, otherwise null. */
+function Camera({ onStream, keepVideo, filming }) {
   const [wanted, setWanted] = useState(() => getPref('camera', true))
   const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState('')
@@ -831,6 +886,12 @@ function Camera() {
       if (over) { s.getTracks().forEach(t => t.stop()); return }
       stream = s
       setError('')
+      onStream(s)
+      s.getVideoTracks()[0].addEventListener('ended', () => {
+        if (over) return
+        onStream(null)
+        setError('Your camera stopped. Check that it is plugged in and not in use, then try again.')
+      })
       if (videoRef.current) {
         videoRef.current.srcObject = s
         videoRef.current.play?.().catch(() => {})
@@ -838,20 +899,20 @@ function Camera() {
     }).catch(err => {
       if (!over) setError(CAMERA_ERRORS[err?.name] || "The camera didn't start. Try again, or carry on without it.")
     })
-    return () => { over = true; stream?.getTracks().forEach(t => t.stop()) }
-  }, [wanted, attempt])
+    return () => { over = true; stream?.getTracks().forEach(t => t.stop()); onStream(null) }
+  }, [wanted, attempt, onStream])
 
   const choose = (on) => { setWanted(on); setPref('camera', on); setError('') }
 
   if (!wanted) return (
     <aside className="rm-cam is-off" aria-label="Camera">
-      <p>Your camera is off. If you turn it on, only you see it.</p>
+      <p>{canFilm() && keepVideo ? 'Your camera is off, so no video is recorded.' : 'Your camera is off. If you turn it on, only you see it.'}</p>
       <button className="btn rm-tool" onClick={() => choose(true)}><Icon name="camera" /><span>Turn on camera</span></button>
       <span className="rm-tag" aria-hidden="true">You</span>
     </aside>
   )
   return (
-    <aside className={`rm-cam ${error ? 'is-error' : ''}`} aria-label="Camera">
+    <aside className={`rm-cam ${error ? 'is-error' : ''}${filming === 'on' ? ' is-filming' : ''}`} aria-label="Camera">
       {error ? (
         <>
           <p>{error} You don&apos;t need it to be scored.</p>
@@ -864,14 +925,21 @@ function Camera() {
         <>
           <video ref={videoRef} autoPlay muted playsInline aria-label="Your camera" />
           <button className="btn rm-tool" onClick={() => choose(false)} aria-label="Turn off camera" title="Turn off camera"><Icon name="cameraOff" /></button>
-          <p><span className="rm-tag" aria-hidden="true">You</span> Only you see this. It isn&apos;t recorded or scored.</p>
+          <p><span className="rm-tag" aria-hidden="true">You</span> {
+            !canFilm() ? "Only you see this. This browser can't record it."
+              : !keepVideo ? "Only you see this. It isn't recorded or scored."
+                : filming === 'on' ? 'Recording. Saved in this browser only, never scored.'
+                  : filming === 'next' ? "This answer's video has stopped. Your next one will be recorded."
+                    : 'Recorded while you speak your answer. Saved in this browser only, never scored.'
+          }</p>
+          {filming === 'on' && <span className="rm-rec"><i className="rm-dot" /><span>REC</span></span>}
         </>
       )}
     </aside>
   )
 }
 
-function Finish({ user, room, session, active, waiting, offline, needLogin, finish, finishError, refused, redone, interview }) {
+function Finish({ user, room, session, active, waiting, offline, needLogin, finish, finishError, refused, redone, interview, videoLost }) {
   const navigate = useNavigate()
   const headingRef = useRef(null)
   const { answers, questions, redo } = session
@@ -913,6 +981,7 @@ function Finish({ user, room, session, active, waiting, offline, needLogin, fini
       <Orb className="rm-finish-orb" mode={!offline && !needLogin && !waiting && (building || answers.some(x => x.state === 'pending')) ? 'thinking' : 'idle'} />
       <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
       <p className="rm-finish-detail" role="status">{building && <Spinner label="Working" />}{detail}</p>
+      {videoLost && <p className="rm-note is-bad rm-lost" role="alert">{VIDEO_LOST}</p>}
 
       <ol className="rm-list">
         {answers.map(a => (

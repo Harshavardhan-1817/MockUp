@@ -25,7 +25,7 @@ function lineOf(a) {
 }
 
 /** One question: the score, one line and the first fix. The marked answer opens on demand. `pending` = its redo that is not finished, see useRedo. */
-export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggle, fresh, next, alone, onNext, onRedo, onReview, pending }) {
+export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggle, fresh, next, alone, onNext, onWatch, onRedo, onReview, pending }) {
   const latest = latestOf(r)
   const newest = latest.attempt || 0
   const [picked, setPicked] = useState(null)
@@ -77,6 +77,7 @@ export function MarkedQuestion({ user, interviewId, r, n, company, open, onToggl
         <button className="btn btn-outline" aria-expanded={open} aria-controls={bodyId} onClick={onToggle}>
           {open ? 'Hide' : 'See'} {latest.status === 'not_answered' && !redone ? 'details' : 'marked answer'}<span className="sr-only"> to question {n}</span>
         </button>
+        {onWatch && <button className="btn btn-outline" onClick={onWatch}>Watch your answer<span className="sr-only">, question {n}</span></button>}
         {onRedo && redosUsed(r) < MAX_REDOS && (!pending || pending.state === 'stored') && (
           <button className="btn btn-outline" onClick={onRedo}>Redo this answer<span className="sr-only">, question {n}</span></button>
         )}

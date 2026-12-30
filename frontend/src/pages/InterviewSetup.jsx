@@ -7,6 +7,7 @@ import { MAX_CHARS, countWords, limitNote } from '../lib/limits'
 import { loadResume, watchResume } from '../lib/resume'
 import { own, owned } from '../lib/owned'
 import { canRecord, micError, openMic } from '../lib/recorder'
+import { canFilm } from '../lib/clips'
 import { unlockVoice } from '../lib/voice'
 import { ResumeField } from '../components/ResumeField'
 import { Orb } from '../components/Orb'
@@ -265,6 +266,7 @@ export default function InterviewSetup({ user }) {
               <Choices legend="Help during the interview" name="support" options={SUPPORT} value={support} onChange={(v) => { setSupport(v); setPref('support', v) }} />
 
               <MicCheck />
+              {canFilm() && <p className="hint su-video">With your camera on, your spoken answers are also recorded as videos for you to watch later. They stay in this browser and are never scored. You can switch this off in the interview.</p>}
 
               {server === 'waking' && <p className="notice su-gap su-server" role="status"><Spinner label="Waking" />The server is waking up. It is a free one, so this can take up to a minute.</p>}
               {server === 'down' && <p className="notice notice-warn su-gap" role="status">We can&apos;t reach the server right now. Check your connection, then try starting anyway.</p>}

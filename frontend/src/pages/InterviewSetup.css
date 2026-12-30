@@ -48,6 +48,7 @@
 .su-slider input { flex: 1; min-width: 0; height: 44px; accent-color: var(--blue); cursor: pointer; }
 .su-slider output { font-family: var(--display); font-weight: 550; font-size: 2.2rem; letter-spacing: -0.05em; min-width: 1.4em; text-align: right; font-variant-numeric: tabular-nums; }
 
+.su-video { margin: -10px 0 22px; }
 .su-mic { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 16px; align-items: center; padding: 16px 0; margin-bottom: 22px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
 .su-level { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--rule); overflow: hidden; }
 .su-level span { display: block; height: 100%; background: var(--blue); transform-origin: left; transform: scaleX(0); transition: transform .08s linear; }

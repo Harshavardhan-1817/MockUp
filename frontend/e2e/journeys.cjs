@@ -182,6 +182,130 @@ const journeys = {
     await row.getByRole('link').first().click()
     await s.scorecard()
   },
+  'video: spoken answers can be watched, downloaded and deleted, only by their student': async (s) => {
+    const { page } = s
+    const videos = () => page.evaluate(() => new Promise((resolve, reject) => {
+      const open = indexedDB.open('mockup-videos')
+      open.onerror = () => reject(open.error)
+      open.onsuccess = () => {
+        const all = open.result.transaction('clips').objectStore('clips').getAll()
+        all.onsuccess = () => { open.result.close(); resolve(all.result.map(c => ({ index: c.index, user: c.user, size: c.blob?.size ?? null }))) }
+      }
+    }))
+    const requests = []
+    page.on('request', r => { if (r.method() === 'POST') requests.push(r.headers()['content-type'] + (r.postDataBuffer()?.includes('video/') ? ' video' : '')) })
+    await s.setup({ count: 4 })
+    await page.getByText('Recorded while you speak your answer.').waitFor()
+    assert.equal(await page.locator('.rm-rec').count(), 0)
+    await s.button('Start answering').click()
+    await page.getByText('Recording. Saved in this browser only').waitFor()
+    await page.locator('.rm-rec').waitFor()
+    await page.waitForTimeout(2500)
+    await s.button('Done answering').click()
+    await s.question(2)
+    assert.equal(await page.locator('.rm-rec').count(), 0)
+    await s.type(2)
+    await s.question(3)
+    await page.getByLabel('Record my video when I speak').uncheck()
+    await page.getByText("It isn't recorded or scored.").waitFor()
+    await s.speak(3)
+    await s.question(4)
+    await page.getByLabel('Record my video when I speak').check()
+    await s.speak(4)
+    await s.scorecard()
+    const kept = await videos()
+    assert.deepEqual(kept.map(v => v.index).sort(), [0, 3])
+    assert.ok(kept.every(v => v.size > 5000 && v.user === 'u1'), JSON.stringify(kept))
+    assert.ok(!requests.some(r => r.endsWith(' video')), 'no video is sent')
+
+    // Both can be played, and the second starts by itself after the first.
+    const player = page.locator('.rp video')
+    const list = page.locator('.rp-list button')
+    await list.nth(1).waitFor()
+    assert.deepEqual(await list.allTextContents().then(t => t.map(x => x.replace(/ \d+:\d+$/, ''))), ['Question 1', 'Question 4'])
+    await page.waitForFunction(() => { const v = document.querySelector('.rp video'); return v.duration > 1.5 && v.duration < 20 && v.videoWidth > 0 })
+    assert.equal(await list.first().getAttribute('aria-current'), 'true', 'measuring the length does not go on to the next')
+    await page.locator('#question-1').getByRole('button', { name: 'Watch your answer' }).click()
+    assert.equal(await page.locator('#question-2').getByRole('button', { name: 'Watch your answer' }).count(), 0)
+    await page.waitForFunction(() => document.querySelector('.rp video').currentTime > 0.5)
+    assert.ok(await player.evaluate(v => v.webkitAudioDecodedByteCount > 0), 'with sound')
+    await page.locator('.rp-list li:last-child button[aria-current]').waitFor()
+    const [file] = await Promise.all([page.waitForEvent('download'), s.button('Download this video').click()])
+    assert.match(file.suggestedFilename(), /Question-4\.(webm|mp4)$/)
+
+    // Nobody else is shown them, and the student still has them after signing in again.
+    const card = page.url()
+    await page.getByRole('link', { name: 'Dashboard' }).click()
+    await page.getByText('2 videos take up').waitFor()
+    await s.signInAsU2()
+    await page.waitForTimeout(500)
+    assert.equal(await page.getByText('Your interview videos').count(), 0)
+    await page.evaluate(([key, value]) => localStorage.setItem(key, value), [TOKEN_KEY, JSON.stringify(login('u1', 'asha@example.com'))])
+    await page.goto(card)
+    await s.scorecard()
+    await player.waitFor()
+    await s.button('Delete these videos').click()
+    await s.button('Delete videos').click()
+    await player.waitFor({ state: 'detached' })
+    assert.deepEqual(await videos(), [])
+  },
+  'video: goes with its answer, and a failed one is reported': async (s) => {
+    const { page } = s
+    const count = () => page.evaluate(() => new Promise(resolve => {
+      const open = indexedDB.open('mockup-videos')
+      open.onsuccess = () => {
+        const all = open.result.transaction('clips').objectStore('clips').getAll()
+        all.onsuccess = () => { open.result.close(); resolve(all.result.filter(c => c.blob).length) }
+      }
+    }))
+    const settled = async (n) => { for (let i = 0; i < 40 && await count() !== n; i++) await page.waitForTimeout(100); assert.equal(await count(), n) }
+    await page.setViewportSize({ width: 360, height: 640 })
+    await s.setup()
+    // The text can't be made, so the student types instead: that throws the recording away.
+    await s.mode({ fail: { transcribe: { times: 1, status: 500 } } })
+    await s.speak(1)
+    await page.getByText('Your recording is kept').waitFor()
+    await settled(1)
+    await s.button('Type instead').click()
+    await s.button('Delete and type').click()
+    await settled(0)
+    await page.fill('textarea', ANSWER)
+    await s.button('Submit answer').click()
+    // The camera goes off in the middle: the answer goes on, and the part before is kept.
+    await s.question(2)
+    await s.button('Start answering').click()
+    await page.locator('.rm-rec').waitFor()
+    await page.waitForTimeout(1500)
+    await s.button('Turn off camera').click()
+    await page.locator('.rm-rec').waitFor({ state: 'detached' })
+    await page.waitForTimeout(500)
+    await s.button('Done answering').click()
+    await s.question(3)
+    await settled(1)
+    // No room left: said on the next screen, and on the scorecard.
+    await s.button('Turn on camera').click()
+    await page.getByLabel('Record my video when I speak').waitFor()
+    await page.evaluate(() => {
+      const put = IDBObjectStore.prototype.put
+      IDBObjectStore.prototype.put = function (v) { if (v.blob) throw new DOMException('full', 'QuotaExceededError'); return put.call(this, v) }
+    })
+    await s.mode({ delay: { summary: 4 } })
+    await s.speak(3)
+    await page.getByText("We couldn't keep the video of your last answer").waitFor()
+    await s.scorecard()
+    await page.getByText('Question 3: this video couldn’t be saved.').waitFor()
+    // Discarding an interview takes its videos along.
+    await page.goto(`${WEB}/dashboard`)
+    await page.evaluate(() => 0)
+    await s.setup()
+    await s.speak(1)
+    await s.question(2)
+    await settled(2)
+    await page.goto(`${WEB}/dashboard`)
+    await page.locator('.db-resume').getByRole('button', { name: 'Discard' }).click()
+    await page.locator('.db-resume').getByRole('button', { name: 'Discard' }).click()
+    await settled(1)
+  },
   'typed interview: a skipped question is 0': async (s) => {
     await s.setup()
     await s.type(1)

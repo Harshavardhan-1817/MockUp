@@ -1,6 +1,7 @@
 import { api, isOffline } from './api'
 import { MAX_CHARS, countWords } from './limits'
 import { averageScore } from './levels'
+import { deleteInterviewClips } from './clips'
 
 // The interview in progress. It lives in localStorage so a refresh, a crash or
 // a lost connection never costs the student an answer. Answers are scored here,
@@ -292,6 +293,7 @@ class Room {
   isCurrent(startedAt) { return !this.state.elsewhere && this.state.session?.startedAt === startedAt }
 
   begin = ({ questions, jd = '', type = 'mixed', difficulty = 'fresher', role_name = '', jd_profile = null, support, company_name = '', company_about = '', redo }, launchKey) => {
+    deleteInterviewClips(this.userId, this.state.session?.client_id) // the one this replaces
     this.state = EMPTY
     this.owner = false
     this.save({
@@ -616,7 +618,9 @@ class Room {
   /** Drops the redo, with what was written for it. The saved interview stays as it is. */
   cancelRedo = () => {
     const { session, elsewhere } = this.state
-    if (session?.redo && !elsewhere) this.endRedo('left', { interview_id: session.redo.interview_id, index: session.redo.index })
+    if (!session?.redo || elsewhere) return
+    deleteInterviewClips(this.userId, session.client_id)
+    this.endRedo('left', { interview_id: session.redo.interview_id, index: session.redo.index })
   }
 }
 

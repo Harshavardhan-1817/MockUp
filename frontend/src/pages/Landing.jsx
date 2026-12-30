@@ -92,6 +92,7 @@ export default function Landing({ user }) {
               <li><b>Paste the job description.</b> Add your resume and the company’s name if you like, for questions about your own projects and about the company.</li>
               <li><b>Answer one question at a time.</b> Speak in any modern browser, or type if you can’t talk right now. When an answer is vague, the interviewer may ask a follow-up about something you said. Stuck? Practice mode has hints, and they don’t change your score.</li>
               <li><b>Read your marked answers.</b> See what to fix first, and your own answer rewritten. Keep what is true, and fill in the [brackets] with facts only you know. If you pasted the company’s About page, you also see how your facts compare with it.</li>
+              <li><b>Watch yourself back.</b> With your camera on, your spoken answers are recorded as videos. They stay in your browser, and you can download or delete them.</li>
               <li><b>Redo the weak ones.</b> Answer one question again, up to three times, and see both scores and what you now cover. Your first score stays, and so do old results on your dashboard.</li>
             </ol>
           </div>
